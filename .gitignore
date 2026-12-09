@@ -1,0 +1,21 @@
+# OS
+.DS_Store
+
+# Environment
+.env
+.env.local
+
+# Python / Backend
+backend/.venv/
+backend/.pytest_cache/
+**/__pycache__/
+*.py[cod]
+
+# Runtime & Cache
+backend/.runtime_jobs/
+backend/.runtime_styles/
+backend/.dataset_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
