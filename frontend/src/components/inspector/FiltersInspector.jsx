@@ -115,7 +115,7 @@ export default function FiltersInspector({
 
         <fieldset className="space-y-2">
           <legend className="visually-hidden">Photo scanner filter presets</legend>
-          <div role="group" aria-label="Filter presets" className="grid grid-cols-3 gap-2">
+          <div role="group" aria-label="Filter presets" className="grid grid-cols-3 gap-2 sm:grid-cols-4">
             {filters.map((flt) => {
               const active = scanFilter.preset === flt.id;
               const thumbSrc = filterThumbnails?.[flt.id];
@@ -126,14 +126,14 @@ export default function FiltersInspector({
                   aria-pressed={active}
                   title={flt.description}
                   onClick={() => handlePresetClick(flt.id)}
-                  className={`group flex flex-col overflow-hidden rounded-lg border text-left transition-all duration-150 active:scale-[0.97] ${
+                  className={`group flex flex-col overflow-hidden rounded-xl border text-left transition-all duration-150 active:scale-[0.97] ${
                     active
                       ? 'border-ink-600 bg-ink-50 text-ink-900 ring-1 ring-ink-600 shadow-sm'
                       : 'border-paper-300 bg-white text-zinc-700 hover:border-zinc-400 hover:bg-paper-50'
                   }`}
                 >
                   <div
-                    className="relative aspect-[3/4] w-full overflow-hidden border-b border-paper-200/80"
+                    className="relative aspect-[4/5] w-full overflow-hidden border-b border-paper-200/80"
                     style={{ backgroundColor: PLACEHOLDER_SWATCH[flt.id] || '#faf8f2' }}
                   >
                     {thumbSrc ? (

@@ -3,17 +3,41 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: light;
-  --brand-color: #2b4c7e;
-  --brand-color-strong: #1f3a63;
-  --slider-track-color: #d6d3cb;
+  color-scheme: light dark;
+  --brand-color: #244577;
+  --brand-color-strong: #1b365d;
+  --slider-track-color: #d6cebe;
 }
 
 body {
-  accent-color: var(--brand-color);
-  background-color: #f8f6f0;
-  color: #18181b;
   margin: 0;
+  background-color: #0f1218;
+  color: #18181b;
+  accent-color: var(--brand-color);
+}
+
+/* Explicit surface scopes so dual-theme controls render accurately */
+.surface-atelier {
+  color-scheme: light;
+  background-color: #f5f1e8;
+  color: #18181b;
+  accent-color: var(--brand-color);
+}
+
+.surface-darkroom {
+  color-scheme: dark;
+  background-color: #0f1218;
+  color: #f3efe6;
+  accent-color: #5c8df6;
+}
+
+/* Light-table overhead studio vignette & faint precision grid */
+.light-table-canvas {
+  background-color: #0f1218;
+  background-image:
+    radial-gradient(ellipse 75% 65% at 50% 42%, rgba(36, 44, 62, 0.72) 0%, rgba(15, 18, 24, 0.94) 68%, #0b0d12 100%),
+    radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
 }
 
 /* Canonical visually-hidden utility */
@@ -29,24 +53,59 @@ body {
   white-space: nowrap !important;
 }
 
-/* Scroll containment & layout stability */
+/* Scroll containment & contrast-safe scrollbars */
 .scroll-pane {
+  --sb-thumb: #8f8778;
+  --sb-track: #ebe5d7;
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb) var(--sb-track);
+}
+
+.scroll-pane-dark {
+  --sb-thumb: #59647a;
+  --sb-track: #141821;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb) var(--sb-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroll-pane,
+  .scroll-pane-dark {
+    scrollbar-width: auto;
+  }
+  .scroll-pane::-webkit-scrollbar,
+  .scroll-pane-dark::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroll-pane::-webkit-scrollbar-track,
+  .scroll-pane-dark::-webkit-scrollbar-track {
+    background: var(--sb-track);
+  }
+  .scroll-pane::-webkit-scrollbar-thumb,
+  .scroll-pane-dark::-webkit-scrollbar-thumb {
+    background: var(--sb-thumb);
+    border-radius: 999px;
+  }
 }
 
 /* Smooth collapsible drawer & panel crossfade animations */
 .studio-drawer {
   transition:
-    width 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 200ms ease-out;
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out;
 }
 
 @keyframes studioPanelFadeIn {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -55,7 +114,7 @@ body {
 }
 
 .studio-tabpanel:not([hidden]) {
-  animation: studioPanelFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: studioPanelFadeIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Non-color-only active tab indicators (WCAG 1.4.1 & forced-colors safe) */
@@ -66,13 +125,13 @@ body {
 .studio-tab-horizontal::after {
   content: '';
   position: absolute;
-  inset: auto 0 0;
+  inset: auto 8px 0;
   border-block-end: 2px solid var(--brand-color);
   transform: scaleX(0);
   opacity: 0;
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease;
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
 }
 
 .studio-tab-horizontal[aria-selected='true']::after {
@@ -80,33 +139,31 @@ body {
   opacity: 1;
 }
 
-.studio-rail-tab {
+.ribbon-step-tab {
   position: relative;
 }
 
-.studio-rail-tab::before {
+.ribbon-step-tab::after {
   content: '';
   position: absolute;
-  inset-block: 7px;
-  inset-inline-start: 0;
-  border-inline-start: 3px solid var(--brand-color);
-  border-radius: 0 2px 2px 0;
-  transform: scaleY(0);
+  inset: auto 10px -1px;
+  border-block-end: 2px solid #76a2ff;
+  transform: scaleX(0);
   opacity: 0;
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease;
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
 }
 
-.studio-rail-tab[aria-selected='true']::before {
-  transform: scaleY(1);
+.ribbon-step-tab[aria-selected='true']::after {
+  transform: scaleX(1);
   opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .studio-drawer,
   .studio-tab-horizontal::after,
-  .studio-rail-tab::before {
+  .ribbon-step-tab::after {
     transition: none;
   }
   .studio-tabpanel:not([hidden]) {
@@ -122,17 +179,17 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgba(16, 24, 38, 0.52);
-  backdrop-filter: blur(3px);
+  background-color: rgba(8, 10, 16, 0.68);
+  backdrop-filter: blur(4px);
 }
 
 /* Accessible Brand-Consistent Range Sliders */
 input[type='range'].studio-slider {
-  --slider-track-size: 0.375rem;
-  --slider-thumb-size: 1.05rem;
+  --slider-track-size: 0.35rem;
+  --slider-thumb-size: 1.02rem;
   --slider-track-radius: 999px;
   --slider-thumb-radius: 50%;
-  --slider-track-color: #d6d3cb;
+  --slider-track-color: #d6cebe;
   --slider-fill-color: var(--brand-color);
   --slider-thumb-color: var(--brand-color-strong);
   --slider-direction: to right;
@@ -146,7 +203,7 @@ input[type='range'].studio-slider {
 
   appearance: none;
   inline-size: 100%;
-  block-size: 1.75rem;
+  block-size: 1.65rem;
   margin: 0;
   padding: 0;
   border: 0;
@@ -183,7 +240,7 @@ input[type='range'].studio-slider::-webkit-slider-thumb {
   border: 2px solid #ffffff;
   border-radius: var(--slider-thumb-radius);
   background: var(--slider-thumb-color);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 1px 4px rgba(13, 27, 49, 0.28);
 }
 
 input[type='range'].studio-slider::-moz-range-track {
@@ -215,28 +272,12 @@ input[type='range'].studio-slider:focus-visible {
 
 /* Consistent focus ring across interactive buttons & inputs */
 :where(button, a, input, select, textarea):focus-visible {
-  outline: 2px solid var(--brand-color);
+  outline: 2px solid #5c8df6;
   outline-offset: 2px;
 }
 
-/* Fallback for older browsers without accent-color on checkboxes */
-@supports not (accent-color: #2b4c7e) {
-  progress {
-    -webkit-appearance: none;
-    appearance: none;
-    border: none;
-    background: #d6d3cb;
-    height: 6px;
-    border-radius: 999px;
-  }
-  progress::-webkit-progress-bar {
-    background-color: #d6d3cb;
-    border-radius: 999px;
-  }
-  progress::-webkit-progress-value {
-    background-color: var(--brand-color);
-    border-radius: 999px;
-  }
+.surface-atelier :where(button, a, input, select, textarea):focus-visible {
+  outline-color: var(--brand-color);
 }
 
 @media (forced-colors: active) {
@@ -245,10 +286,10 @@ input[type='range'].studio-slider:focus-visible {
   }
 }
 
-/* Accessible paper template choice cards (no layout shift on selection) */
+/* Accessible paper & layout choice cards */
 .paper-choice-card {
   position: relative;
-  border: 1px solid #e2ddd0;
+  border: 1px solid #dad1bd;
   transition:
     border-color 150ms ease,
     background-color 150ms ease,
@@ -258,7 +299,7 @@ input[type='range'].studio-slider:focus-visible {
 
 .paper-choice-card:has(> input:checked) {
   border-color: var(--brand-color);
-  background-color: #f4f6fa;
+  background-color: #f3f6fb;
   box-shadow: 0 0 0 1px var(--brand-color);
 }
 
@@ -267,7 +308,7 @@ input[type='range'].studio-slider:focus-visible {
   outline-offset: 2px;
 }
 
-/* Accessible pill toggle switch (uses native HTML `switch` semantics with consistent cross-browser styling) */
+/* Accessible pill toggle switch */
 input[type='checkbox'].studio-switch {
   appearance: none;
   -webkit-appearance: none;
@@ -279,9 +320,9 @@ input[type='checkbox'].studio-switch {
   block-size: 1.4rem;
   margin: 0;
   padding: 2px;
-  border: 1px solid #c5bfb0;
+  border: 1px solid #bcae94;
   border-radius: 999px;
-  background-color: #dcd7cb;
+  background-color: #dcd4c3;
   cursor: pointer;
   transition:
     background-color 160ms ease,
@@ -321,10 +362,10 @@ input[type='checkbox'].studio-switch:focus-visible {
   }
 }
 
-/* Horizontal Page Filmstrip: thin high-contrast scrollbar & accessible quick actions */
-.page-filmstrip {
-  --filmstrip-thumb: #71717a;
-  --filmstrip-track: #e9e4d8;
+/* Darkroom Contact Sheet Filmstrip */
+.contact-filmstrip {
+  --filmstrip-thumb: #636f88;
+  --filmstrip-track: #141821;
 
   scrollbar-width: thin;
   scrollbar-color: var(--filmstrip-thumb) var(--filmstrip-track);
@@ -333,46 +374,43 @@ input[type='checkbox'].studio-switch:focus-visible {
 }
 
 @supports not (scrollbar-color: auto) {
-  .page-filmstrip {
+  .contact-filmstrip {
     scrollbar-width: auto;
   }
-
-  .page-filmstrip::-webkit-scrollbar {
+  .contact-filmstrip::-webkit-scrollbar {
     height: 6px;
   }
-
-  .page-filmstrip::-webkit-scrollbar-track {
+  .contact-filmstrip::-webkit-scrollbar-track {
     background: var(--filmstrip-track);
     border-radius: 999px;
   }
-
-  .page-filmstrip::-webkit-scrollbar-thumb {
+  .contact-filmstrip::-webkit-scrollbar-thumb {
     background: var(--filmstrip-thumb);
     border-radius: 999px;
   }
 }
 
-.page-thumb-card .page-thumb-actions {
+.contact-thumb-card .contact-thumb-actions {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 150ms ease-out;
+  transition: opacity 140ms ease-out;
 }
 
-.page-thumb-card:hover .page-thumb-actions,
-.page-thumb-card:focus-within .page-thumb-actions {
+.contact-thumb-card:hover .contact-thumb-actions,
+.contact-thumb-card:focus-within .contact-thumb-actions {
   opacity: 1;
   pointer-events: auto;
 }
 
 @media (hover: none) {
-  .page-thumb-card .page-thumb-actions {
+  .contact-thumb-card .contact-thumb-actions {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .page-thumb-card .page-thumb-actions {
+  .contact-thumb-card .contact-thumb-actions {
     transition: none;
   }
 }
@@ -429,21 +467,21 @@ input[type='checkbox'].studio-switch:focus-visible {
 
 /* Editor Toolbar ARIA-driven pressed state */
 .editor-toolbar-btn {
-  min-inline-size: 26px;
-  min-block-size: 26px;
+  min-inline-size: 28px;
+  min-block-size: 28px;
 }
 
 .editor-toolbar-btn[aria-pressed='true'] {
   border-color: var(--brand-color);
-  background-color: #e6ebf3;
-  color: #172b4a;
-  box-shadow: inset 0 0 0 1px rgba(43, 76, 126, 0.2);
+  background-color: #e4ebf5;
+  color: #142947;
+  box-shadow: inset 0 0 0 1px rgba(36, 69, 119, 0.22);
 }
 
 /* Non-ghosting synchronized backdrop layer for Smart Notes Editor */
 .smart-editor-layer {
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.625;
   letter-spacing: 0;
   tab-size: 2;

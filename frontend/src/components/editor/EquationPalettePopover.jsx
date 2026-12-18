@@ -259,7 +259,7 @@ export default function EquationPalettePopover({
       popover="auto"
       role="dialog"
       aria-labelledby={headingId}
-      className="editor-anchored-popover w-[332px] max-w-[92vw] rounded-xl border border-paper-300 bg-white p-3 text-zinc-900 shadow-xl"
+      className="surface-atelier editor-anchored-popover w-[332px] max-w-[92vw] rounded-xl border border-paper-300 bg-white p-3 text-zinc-900 shadow-2xl"
     >
       <div className="flex items-center justify-between gap-2 border-b border-paper-200 pb-2">
         <div className="flex items-center gap-1.5">

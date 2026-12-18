@@ -79,15 +79,15 @@ export default function CalibrationModal({ open, onClose, onUploadCalibrated, is
       ref={dialogRef}
       closedby="any"
       aria-labelledby={titleId}
-      className="m-auto w-[min(92vw,720px)] max-h-[88dvh] rounded-2xl border border-paper-300 bg-white p-0 text-zinc-900 shadow-2xl"
+      className="surface-atelier m-auto w-[min(92vw,720px)] max-h-[88dvh] rounded-2xl border border-paper-300 bg-paper-50 p-0 text-zinc-900 shadow-2xl"
     >
       <div className="flex flex-col max-h-[88dvh]">
-        <div className="flex items-center justify-between border-b border-paper-200 px-6 py-4">
+        <div className="flex items-center justify-between border-b border-paper-200 bg-white px-6 py-4">
           <div className="flex items-center gap-2.5">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-ink-50 text-ink-700">
               <Printer className="h-4 w-4" aria-hidden="true" />
             </span>
-            <h1 id={titleId} className="text-lg font-semibold tracking-tight text-zinc-900">
+            <h1 id={titleId} className="font-serif text-lg font-semibold tracking-tight text-zinc-900">
               Handwriting Calibration Sheet
             </h1>
           </div>

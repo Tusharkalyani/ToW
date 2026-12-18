@@ -1,15 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Eye,
-  FileEdit,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
-  PenTool,
-  Printer,
-  Sliders,
-} from 'lucide-react';
+import { Eye, FileEdit } from 'lucide-react';
 import {
   analyzeStyleReference,
   fetchHealth,
@@ -22,11 +12,11 @@ import {
   selectPresetStyle,
   switchJobRealism,
 } from './api/client.js';
-import A4Preview from './components/A4Preview.jsx';
 import CalibrationModal from './components/CalibrationModal.jsx';
 import { DEFAULT_FILTER_LIST } from './components/inspector/FiltersInspector.jsx';
-import InspectorSidebar from './components/InspectorSidebar.jsx';
-import SourcePanel from './components/SourcePanel.jsx';
+import LightTableStage from './components/LightTableStage.jsx';
+import TopCommandRibbon from './components/TopCommandRibbon.jsx';
+import WorkbenchPanel from './components/WorkbenchPanel.jsx';
 import {
   DEFAULT_DESK_PHOTO,
   DEFAULT_GLOBAL_SETTINGS,
@@ -267,11 +257,11 @@ export default function App() {
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const [calibrationOpen, setCalibrationOpen] = useState(false);
 
-  // 3-Pane Workspace & Inspector state
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
-  const [activeInspectorTab, setActiveInspectorTab] = useState('paper');
-  const [mobilePane, setMobilePane] = useState('preview'); // 'source' | 'preview' | 'inspector'
+  // 2-Zone Atelier Darkroom Workspace state
+  const [workbenchCollapsed, setWorkbenchCollapsed] = useState(false);
+  const [activeStep, setActiveStep] = useState('compose'); // 'compose' | 'hand_ink' | 'paper_header' | 'finish_optics'
+  const [finishSubTab, setFinishSubTab] = useState('filters'); // 'filters' | 'desk_photo'
+  const [mobilePane, setMobilePane] = useState('stage'); // 'workbench' | 'stage'
 
   const deskTimerRef = useRef(null);
   const deskAbortRef = useRef(null);
@@ -575,7 +565,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (activeInspectorTab !== 'filters') return undefined;
+    if (activeStep !== 'finish_optics' || finishSubTab !== 'filters') return undefined;
     if (thumbTimerRef.current) clearTimeout(thumbTimerRef.current);
     thumbTimerRef.current = setTimeout(() => {
       refreshFilterThumbnails();
@@ -584,7 +574,8 @@ export default function App() {
       if (thumbTimerRef.current) clearTimeout(thumbTimerRef.current);
     };
   }, [
-    activeInspectorTab,
+    activeStep,
+    finishSubTab,
     result?.job_id,
     activePage,
     activeEffectiveConfig.paper.paper_type,
@@ -1324,230 +1315,96 @@ export default function App() {
     }
   };
 
-  const handleSelectInspectorTab = (tabId, { expand = false } = {}) => {
-    setActiveInspectorTab(tabId);
+  const handleSelectStep = useCallback((stepId, { expand = false } = {}) => {
+    setActiveStep(stepId);
     if (expand) {
-      setRightCollapsed(false);
+      setWorkbenchCollapsed(false);
     }
-  };
+  }, []);
 
-  const isSourceVisibleMobile = mobilePane === 'source';
-  const isPreviewVisibleMobile = mobilePane === 'preview';
-  const isInspectorVisibleMobile = mobilePane === 'inspector';
+  const handleOpenDeskPhotoStep = useCallback(() => {
+    setActiveStep('finish_optics');
+    setFinishSubTab('desk_photo');
+    setWorkbenchCollapsed(false);
+    setMobilePane('workbench');
+  }, []);
+
+  const isWorkbenchVisibleMobile = mobilePane === 'workbench';
+  const isStageVisibleMobile = mobilePane === 'stage';
+
+  const pages = result?.pages || [];
+  const safePage = Math.min(Math.max(1, activePage), Math.max(1, pages.length));
+  const currentPageObj = pages[safePage - 1] || null;
+  const activePageOv = pageOverrides?.[activePageIndex] || null;
 
   const activeScanFilter = inspectorConfig.filter || DEFAULT_SCAN_FILTER;
   const activeStageFilter = activeEffectiveConfig.filter || DEFAULT_SCAN_FILTER;
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-paper-100 text-zinc-900">
+    <div className="surface-darkroom flex h-[100dvh] flex-col overflow-hidden bg-darkroom-900 text-darkroom-100">
       {/* Screen-reader live region */}
       <div className="visually-hidden" aria-live="polite" aria-atomic="true">
         {statusAnnouncement}
       </div>
 
-      {/* Minimalist Top Studio Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-paper-300 bg-white px-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => setLeftCollapsed((v) => !v)}
-            aria-label={leftCollapsed ? 'Expand source panel' : 'Collapse source panel'}
-            aria-expanded={!leftCollapsed}
-            title={leftCollapsed ? 'Show Source & Writing Panel' : 'Hide Source & Writing Panel'}
-            className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg border border-paper-300 bg-paper-50 text-zinc-600 transition-all duration-150 hover:bg-paper-100 hover:text-zinc-900 active:scale-[0.96]"
-          >
-            {leftCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
-
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-ink-600 text-white shadow-sm">
-            <PenTool className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-bold tracking-tight text-zinc-900">
-              Handwrite A4 Studio
-            </h1>
-          </div>
-
-          {health && (
-            <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-paper-300 bg-paper-50 px-2.5 py-0.5 text-[11px] font-medium text-zinc-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-              {health.compute?.label || 'Ready'}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setCalibrationOpen(true)}
-            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3 py-1 text-xs font-medium text-zinc-800 transition-all duration-150 hover:bg-paper-100 active:scale-[0.97]"
-          >
-            <Printer className="h-3.5 w-3.5 text-ink-600" aria-hidden="true" />
-            <span className="hidden sm:inline">Calibration Sheet</span>
-            <span className="sm:hidden">Calibrate</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setRightCollapsed((v) => !v)}
-            aria-label={rightCollapsed ? 'Expand inspector sidebar' : 'Collapse inspector sidebar'}
-            aria-expanded={!rightCollapsed}
-            title={rightCollapsed ? 'Expand Inspector' : 'Collapse Inspector'}
-            className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg border border-paper-300 bg-paper-50 text-zinc-600 transition-all duration-150 hover:bg-paper-100 hover:text-zinc-900 active:scale-[0.96]"
-          >
-            {rightCollapsed ? (
-              <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <PanelRightClose className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
-        </div>
-      </header>
+      {/* Full-Width Matte Darkroom Command Ribbon */}
+      <TopCommandRibbon
+        activeStep={activeStep}
+        onSelectStep={handleSelectStep}
+        workbenchCollapsed={workbenchCollapsed}
+        onToggleWorkbench={() => setWorkbenchCollapsed((v) => !v)}
+        health={health}
+        onOpenCalibration={() => setCalibrationOpen(true)}
+        onGenerate={() => runGenerate({ forceNewJob: true })}
+        isGenerating={isGenerating}
+        result={result}
+        currentPage={currentPageObj}
+        safePage={safePage}
+        scanFilterPreset={activeStageFilter.preset}
+        activePageOverrides={activePageOv}
+      />
 
       {/* Mobile / Narrow Viewport Pane Switcher (< lg) */}
       <nav
         aria-label="Workspace views"
-        className="grid shrink-0 grid-cols-3 border-b border-paper-300 bg-paper-50 lg:hidden"
+        className="surface-darkroom grid shrink-0 grid-cols-2 border-b border-darkroom-700 bg-darkroom-850 lg:hidden"
       >
         <button
           type="button"
-          aria-current={isSourceVisibleMobile ? 'page' : undefined}
-          onClick={() => setMobilePane('source')}
+          aria-current={isWorkbenchVisibleMobile ? 'page' : undefined}
+          onClick={() => setMobilePane('workbench')}
           className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 border-b-2 text-xs font-medium transition-colors ${
-            isSourceVisibleMobile
-              ? 'border-ink-600 bg-white text-ink-700'
-              : 'border-transparent text-zinc-600'
+            isWorkbenchVisibleMobile
+              ? 'border-cobalt-400 bg-darkroom-800 text-white'
+              : 'border-transparent text-darkroom-300'
           }`}
         >
           <FileEdit className="h-3.5 w-3.5" aria-hidden="true" />
-          Source
+          Workbench
         </button>
         <button
           type="button"
-          aria-current={isPreviewVisibleMobile ? 'page' : undefined}
-          onClick={() => setMobilePane('preview')}
+          aria-current={isStageVisibleMobile ? 'page' : undefined}
+          onClick={() => setMobilePane('stage')}
           className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 border-b-2 text-xs font-medium transition-colors ${
-            isPreviewVisibleMobile
-              ? 'border-ink-600 bg-white text-ink-700'
-              : 'border-transparent text-zinc-600'
+            isStageVisibleMobile
+              ? 'border-cobalt-400 bg-darkroom-800 text-white'
+              : 'border-transparent text-darkroom-300'
           }`}
         >
           <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-          A4 Preview
-        </button>
-        <button
-          type="button"
-          aria-current={isInspectorVisibleMobile ? 'page' : undefined}
-          onClick={() => setMobilePane('inspector')}
-          className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 border-b-2 text-xs font-medium transition-colors ${
-            isInspectorVisibleMobile
-              ? 'border-ink-600 bg-white text-ink-700'
-              : 'border-transparent text-zinc-600'
-          }`}
-        >
-          <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
-          Inspector
+          Light Table
         </button>
       </nav>
 
-      {/* 3-Pane Studio Workspace */}
+      {/* 2-Zone Atelier Darkroom Workspace */}
       <div className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-hidden">
-        {/* Left Pane: Source & Writing Panel (~376px, collapsible) */}
-        <aside
-          aria-label="Source content and handwriting profile"
-          inert={leftCollapsed && !isSourceVisibleMobile ? true : undefined}
-          aria-hidden={(leftCollapsed && !isSourceVisibleMobile) || undefined}
-          className={`studio-drawer ${
-            isSourceVisibleMobile ? 'flex flex-1 min-h-0' : 'hidden'
-          } lg:flex lg:flex-none lg:min-h-0 flex-col bg-paper-50 ${
-            leftCollapsed
-              ? 'lg:w-0 lg:overflow-hidden lg:border-r-0 lg:opacity-0'
-              : 'lg:w-[335px] xl:w-[376px] lg:border-r lg:border-paper-300 lg:opacity-100'
-          }`}
-        >
-          <div className="scroll-pane h-full w-full lg:w-[335px] xl:w-[376px]">
-            <SourcePanel
-              markdown={markdown}
-              onMarkdownChange={setMarkdown}
-              onParseFile={handleParseFile}
-              isParsing={isParsing}
-              parseMeta={parseMeta}
-              ocrProvider={ocrProvider}
-              onOcrProviderChange={setOcrProvider}
-              ocrBackends={health?.ocr_backends}
-              onLoadSampleNote={() => {
-                setMarkdown(SAMPLE_MARKDOWN);
-                setParseMeta(null);
-                runGenerate({ markdown: SAMPLE_MARKDOWN, forceNewJob: true });
-              }}
-              onLoadHebrewSample={() => {
-                setMarkdown(SAMPLE_HEBREW_MARKDOWN);
-                setParseMeta(null);
-                runGenerate({ markdown: SAMPLE_HEBREW_MARKDOWN, forceNewJob: true });
-              }}
-              onLoadStemSample={() => {
-                setMarkdown(SAMPLE_STEM_TABLE_MARKDOWN);
-                setParseMeta(null);
-                runGenerate({ markdown: SAMPLE_STEM_TABLE_MARKDOWN, forceNewJob: true });
-              }}
-              onGenerate={() => runGenerate({ forceNewJob: true })}
-              globalSettings={globalSettings}
-              activeStyleSettings={activeEffectiveConfig.style}
-              styleProfile={styleProfile}
-              presetStyle={presetStyle}
-              presetOptions={presets?.styles}
-              onSelectPreset={handleSelectPreset}
-              onAnalyzeFile={handleAnalyzeStyle}
-              isAnalyzing={isAnalyzing}
-              onOpenCalibration={() => setCalibrationOpen(true)}
-            />
-          </div>
-        </aside>
-
-        {/* Center Pane: Live A4 Preview Stage (flexible width) */}
-        <div
-          className={`${
-            isPreviewVisibleMobile ? 'flex flex-1 min-h-0 min-w-0' : 'hidden'
-          } lg:flex lg:flex-1 lg:min-h-0 lg:min-w-0`}
-        >
-          <A4Preview
-            result={result}
-            markdown={markdown}
-            activePage={activePage}
-            pageOverrides={pageOverrides}
-            isGenerating={isGenerating}
-            isFiltering={isFiltering}
-            isDeskRendering={isDeskRendering}
-            scanFilterPreset={activeStageFilter.preset}
-            isFilterActive={isFilterModified(activeStageFilter)}
-            activeFilterLabel={
-              (presets?.scan_filters || DEFAULT_FILTER_LIST).find(
-                (f) => f.id === activeStageFilter.preset
-              )?.label || activeStageFilter.preset
-            }
-            filterPreviewOverride={filterPreviewOverride}
-            onGenerate={() => runGenerate({ forceNewJob: true })}
-            onActivePageChange={setActivePage}
-            onDuplicatePageToNext={handleDuplicatePageToNext}
-            onResetPageOverrides={handleResetPageOverrides}
-            onRerollPageVariation={handleRerollPageVariation}
-            errorMsg={errorMsg}
-            onDismissError={() => setErrorMsg('')}
-          />
-        </div>
-
-        {/* Right Pane: Contextual Feature Inspector (~320px, collapsible) + Far-Right Rail */}
-        <InspectorSidebar
-          activeTab={activeInspectorTab}
-          onSelectTab={handleSelectInspectorTab}
-          collapsed={rightCollapsed}
-          onToggleCollapse={() => setRightCollapsed((v) => !v)}
-          mobileVisible={isInspectorVisibleMobile}
+        {/* Left Zone: Warm Archival Linen Atelier Workbench */}
+        <WorkbenchPanel
+          activeStep={activeStep}
+          onSelectStep={handleSelectStep}
+          collapsed={workbenchCollapsed}
+          mobileVisible={isWorkbenchVisibleMobile}
           editScope={editScope}
           onEditScopeChange={setEditScope}
           activePage={activePage}
@@ -1556,14 +1413,54 @@ export default function App() {
           onResetActivePage={() => handleResetPageOverrides(activePageIndex)}
           onApplyActivePageToAll={() => handleApplyPageToAll(activePageIndex)}
           onResetAllOverrides={handleResetAllOverrides}
+          markdown={markdown}
+          onMarkdownChange={setMarkdown}
+          onParseFile={handleParseFile}
+          isParsing={isParsing}
+          parseMeta={parseMeta}
+          ocrProvider={ocrProvider}
+          onOcrProviderChange={setOcrProvider}
+          ocrBackends={health?.ocr_backends}
+          onLoadSampleNote={() => {
+            setMarkdown(SAMPLE_MARKDOWN);
+            setParseMeta(null);
+            runGenerate({ markdown: SAMPLE_MARKDOWN, forceNewJob: true });
+          }}
+          onLoadHebrewSample={() => {
+            setMarkdown(SAMPLE_HEBREW_MARKDOWN);
+            setParseMeta(null);
+            runGenerate({ markdown: SAMPLE_HEBREW_MARKDOWN, forceNewJob: true });
+          }}
+          onLoadStemSample={() => {
+            setMarkdown(SAMPLE_STEM_TABLE_MARKDOWN);
+            setParseMeta(null);
+            runGenerate({ markdown: SAMPLE_STEM_TABLE_MARKDOWN, forceNewJob: true });
+          }}
+          onGenerate={() => runGenerate({ forceNewJob: true })}
+          globalSettings={globalSettings}
+          activeStyleSettings={activeEffectiveConfig.style}
+          styleProfile={styleProfile}
+          presetStyle={presetStyle}
+          presetOptions={presets?.styles}
+          onSelectPreset={handleSelectPreset}
+          onAnalyzeFile={handleAnalyzeStyle}
+          isAnalyzing={isAnalyzing}
+          onOpenCalibration={() => setCalibrationOpen(true)}
           settings={inspectorConfig}
           onSettingsChange={handleSettingsChange}
-          onRealismModeSelect={handleRealismModeSelect}
           presets={presets}
-          paperTemplates={paperTemplates}
           health={health}
           sampledInkHex={styleProfile?.ink_hex}
           sampledSlantDeg={styleProfile?.slant_angle_deg}
+          paperTemplates={paperTemplates}
+          onRealismModeSelect={handleRealismModeSelect}
+          onOpenDeskPhotoStep={handleOpenDeskPhotoStep}
+          headerConfig={inspectorConfig.header || DEFAULT_HEADER_CONFIG}
+          onHeaderConfigChange={handleHeaderConfigChange}
+          autoSaveHeaderProfile={autoSaveHeaderProfile}
+          onToggleAutoSaveHeaderProfile={handleToggleAutoSaveHeaderProfile}
+          onClearSavedHeaderProfile={handleClearSavedHeaderProfile}
+          hasSavedHeaderProfile={hasSavedHeaderProfile}
           scanFilter={activeScanFilter}
           onScanFilterChange={handleScanFilterChange}
           onApplyFilter={(cfg) =>
@@ -1600,13 +1497,40 @@ export default function App() {
           onShuffleAllShots={handleShuffleAllPages}
           isDeskRendering={isDeskRendering}
           deskRenderTimeMs={deskRenderTimeMs}
-          headerConfig={inspectorConfig.header || DEFAULT_HEADER_CONFIG}
-          onHeaderConfigChange={handleHeaderConfigChange}
-          autoSaveHeaderProfile={autoSaveHeaderProfile}
-          onToggleAutoSaveHeaderProfile={handleToggleAutoSaveHeaderProfile}
-          onClearSavedHeaderProfile={handleClearSavedHeaderProfile}
-          hasSavedHeaderProfile={hasSavedHeaderProfile}
+          finishSubTab={finishSubTab}
+          onFinishSubTabChange={setFinishSubTab}
         />
+
+        {/* Right Zone: Calibrated Darkroom Light-Table Stage */}
+        <div
+          className={`${
+            isStageVisibleMobile ? 'flex flex-1 min-h-0 min-w-0' : 'hidden'
+          } lg:flex lg:flex-1 lg:min-h-0 lg:min-w-0`}
+        >
+          <LightTableStage
+            result={result}
+            markdown={markdown}
+            activePage={activePage}
+            pageOverrides={pageOverrides}
+            editScope={editScope}
+            isGenerating={isGenerating}
+            isFiltering={isFiltering}
+            isDeskRendering={isDeskRendering}
+            isFilterActive={isFilterModified(activeStageFilter)}
+            activeFilterLabel={
+              (presets?.scan_filters || DEFAULT_FILTER_LIST).find(
+                (f) => f.id === activeStageFilter.preset
+              )?.label || activeStageFilter.preset
+            }
+            filterPreviewOverride={filterPreviewOverride}
+            onActivePageChange={setActivePage}
+            onDuplicatePageToNext={handleDuplicatePageToNext}
+            onResetPageOverrides={handleResetPageOverrides}
+            onRerollPageVariation={handleRerollPageVariation}
+            errorMsg={errorMsg}
+            onDismissError={() => setErrorMsg('')}
+          />
+        </div>
       </div>
 
       <CalibrationModal
