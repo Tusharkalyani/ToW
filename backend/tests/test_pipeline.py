@@ -48,7 +48,16 @@ def test_assets_and_fonts_integrity() -> None:
     cal_png, cal_pdf, cal_spec = build_calibration_assets()
     assert cal_png.exists() and cal_pdf.exists() and cal_spec.exists()
     spec = json.loads(cal_spec.read_text(encoding="utf-8"))
-    assert len(spec["cells"]) == 80
+    assert spec["version"] == 2
+    assert spec["page_count"] == 2
+    assert spec["unique_glyph_count"] == 94
+    assert len(spec["pages"]) == 2
+    assert len(spec["pages"][0]["cells"]) == 70
+    assert len(spec["pages"][1]["cells"]) == 35
+    assert len(spec["cells"]) == 105
+    cal_doc = fitz.open(str(cal_pdf))
+    assert len(cal_doc) == 2
+    cal_doc.close()
 
     for font_path in FONTS_DIR.glob("*.ttf"):
         loaded = ImageFont.truetype(str(font_path), size=48)
@@ -85,13 +94,13 @@ def test_markdown_and_pdf_parser() -> None:
 
 
 def test_calibration_sheet_skewed_extraction() -> None:
-    cal_png, _, _ = build_calibration_assets()
-    spec = get_calibration_grid_spec()
+    cal_png, _, _ = build_calibration_assets(page=1)
+    spec = get_calibration_grid_spec(page=1)
     img = Image.open(cal_png).convert("RGB")
     draw = ImageDraw.Draw(img)
     font = ImageFont.truetype(str(_find_any_ttf()), size=56)
 
-    target_chars = list("ABaegpy01?!")
+    target_chars = list("ABaegpy01")
     for cell in spec["cells"]:
         if cell["label"] in target_chars:
             bx = cell["x"] + int(cell["w"] * 0.25)
@@ -114,8 +123,10 @@ def test_calibration_sheet_skewed_extraction() -> None:
     prof = style_data.profile
 
     assert prof.mode_detected == "calibration"
+    assert prof.calibration_pages == [1]
     assert prof.extracted_glyph_count >= len(target_chars)
     assert "g" in style_data.glyph_bank and "a" in style_data.glyph_bank
+    assert len(style_data.glyph_bank["e"]) == 2  # Primary + duplicate 'e' variant extracted
     # Descender 'g' should extend noticeably further below baseline than 'a'
     assert style_data.glyph_bank["g"][0].baseline_offset > style_data.glyph_bank["a"][0].baseline_offset
     # Blue ink should have dominant blue channel
@@ -261,8 +272,8 @@ def test_api_parse_style_analyze_and_engine_fallbacks(monkeypatch: pytest.Monkey
         assert "# Transcribed Note" in r_img.json()["markdown"]
 
         # 3. Analyze style image via HTTP and generate A4 note from returned style_id
-        cal_png, _, _ = build_calibration_assets()
-        spec = get_calibration_grid_spec()
+        cal_png, _, _ = build_calibration_assets(page=1)
+        spec = get_calibration_grid_spec(page=1)
         cal_im = Image.open(cal_png).convert("RGB")
         draw = ImageDraw.Draw(cal_im)
         font = ImageFont.truetype(str(_find_any_ttf()), size=52)
@@ -1969,6 +1980,243 @@ def test_handdrawn_table_and_equation_rendering_and_verification_note() -> None:
         assert len(pdf_doc) == mp_gen["page_count"]
         assert abs(pdf_doc[0].rect.width - 595.28) < 2.0
         assert abs(pdf_doc[0].rect.height - 841.89) < 2.0
+
+
+def test_coding_calibration_2page_pdf_and_backwards_compat() -> None:
+    """Verify 2-page calibration PDF, coding symbol extraction, natural strip spacing/slant, and legacy profile fallback."""
+    import img2pdf
+    from app.models.schemas import HandwritingStyleProfile
+    from app.services.style_extractor import ExtractedStyleData, GlyphTemplate, get_style_store
+
+    p1_png, cal_pdf, _ = build_calibration_assets(force=True, page=1)
+    p2_png, _, _ = build_calibration_assets(force=True, page=2)
+    spec_p1 = get_calibration_grid_spec(page=1)
+    spec_p2 = get_calibration_grid_spec(page=2)
+
+    # Use Caveat-Regular (slanted cursive TTF) if present so slant measurement from natural strip is tested
+    slant_ttf = FONTS_DIR / "Caveat-Regular.ttf"
+    if not slant_ttf.exists():
+        slant_ttf = _find_any_ttf()
+    glyph_font = ImageFont.truetype(str(slant_ttf), size=52)
+    strip_font = ImageFont.truetype(str(slant_ttf), size=62)
+
+    im1 = Image.open(p1_png).convert("RGB")
+    d1 = ImageDraw.Draw(im1)
+    for cell in spec_p1["cells"]:
+        bx = cell["x"] + int(cell["w"] * 0.24)
+        by = cell["y"] + int(cell["h"] * cell["baseline_y_frac"])
+        d1.text((bx, by), cell["label"], fill=(24, 48, 138), font=glyph_font, anchor="ls")
+
+    im2 = Image.open(p2_png).convert("RGB")
+    d2 = ImageDraw.Draw(im2)
+    for cell in spec_p2["cells"]:
+        if cell["kind"] == "glyph":
+            bx = cell["x"] + int(cell["w"] * 0.24)
+            by = cell["y"] + int(cell["h"] * cell["baseline_y_frac"])
+            d2.text((bx, by), cell["label"], fill=(24, 48, 138), font=glyph_font, anchor="ls")
+        else:
+            bx = cell["x"] + 64
+            by = cell["y"] + int(cell["h"] * cell["baseline_y_frac"])
+            d2.text((bx, by), cell["label"], fill=(24, 48, 138), font=strip_font, anchor="ls")
+
+    # Apply camera perspective skew to Page 2
+    arr2 = np.array(im2)
+    h2, w2 = arr2.shape[:2]
+    m_skew = cv2.getPerspectiveTransform(
+        np.array([[0, 0], [w2, 0], [w2, h2], [0, h2]], dtype=np.float32),
+        np.array([[36, 28], [w2 - 22, 48], [w2 - 42, h2 - 24], [18, h2 - 44]], dtype=np.float32),
+    )
+    skewed2 = cv2.warpPerspective(arr2, m_skew, (w2, h2), borderValue=(232, 229, 224))
+
+    buf1, buf2 = io.BytesIO(), io.BytesIO()
+    im1.save(buf1, format="PNG")
+    Image.fromarray(skewed2).save(buf2, format="PNG")
+    two_page_pdf_bytes = img2pdf.convert([buf1.getvalue(), buf2.getvalue()])
+
+    with TestClient(app) as client:
+        # Verify template endpoints
+        r_pdf_tpl = client.get("/api/calibration/template?format=pdf")
+        assert r_pdf_tpl.status_code == 200
+        tpl_doc = fitz.open(stream=r_pdf_tpl.content, filetype="pdf")
+        assert len(tpl_doc) == 2
+        tpl_doc.close()
+
+        r_p2_tpl = client.get("/api/calibration/template?format=png&page=2")
+        assert r_p2_tpl.status_code == 200
+        assert r_p2_tpl.headers["content-type"] == "image/png"
+
+        # Upload 2-page calibration PDF -> single merged HandwritingStyleProfile
+        r_ana = client.post(
+            "/api/style/analyze",
+            files={"file": ("filled_2page.pdf", two_page_pdf_bytes, "application/pdf")},
+            data={"mode": "calibration"},
+        )
+        assert r_ana.status_code == 200
+        prof = r_ana.json()
+        assert prof["mode_detected"] == "calibration"
+        assert prof["calibration_pages"] == [1, 2]
+        assert prof["natural_strip_measured"] is True
+        assert prof["extracted_glyph_count"] == 94
+        assert prof["total_target_glyphs"] == 94
+
+        expected_coding = list("()[]{}<>=+-*/%^~!&|;:_#@$\\\"'`.,?")
+        for sym in expected_coding:
+            assert sym in prof["extracted_chars"], f"Missing extracted coding symbol {sym!r}"
+
+        style_data = get_style_store().get(prof["style_id"])
+        assert style_data is not None
+        assert "Hello" in style_data.word_samples
+        assert "if (x == 0)" in style_data.word_samples
+        for dup_ch in "etaoinsr":
+            assert len(style_data.glyph_bank[dup_ch]) == 2
+
+        # Render code-heavy notes using the newly calibrated 2-page profile
+        code_md = (
+            "# Coding Syntax Check\n\n"
+            "Verify `if (x == 0) { arr[i] = (a & b) | ~c; }` renders cleanly.\n\n"
+            "```\n"
+            "def parse_tag(s: str) -> dict:\n"
+            "    return {\"key\": s.strip('#@!$%^*+-/\\\\')}\n"
+            "```\n"
+        )
+        r_gen_new = client.post(
+            "/api/generate",
+            json={
+                "markdown": code_md,
+                "style_id": prof["style_id"],
+                "settings": {"paper_type": "plain_a4", "ink_mode": "sampled", "realism_mode": "clean"},
+            },
+        )
+        assert r_gen_new.status_code == 200
+        assert r_gen_new.json()["page_count"] == 1
+
+        # Backwards compatibility: older profile lacking all coding symbols still renders coding snippets cleanly
+        legacy_id = "sty_legacy_compat_test"
+        legacy_glyphs = {
+            "a": [
+                GlyphTemplate(
+                    char="a",
+                    alpha=np.ones((24, 20), dtype=np.float32) * 0.85,
+                    intensity=np.ones((24, 20), dtype=np.float32) * 0.85,
+                    baseline_offset=0.0,
+                    height_ratio=1.0,
+                    width_ratio=0.82,
+                    source="calibration",
+                )
+            ]
+        }
+        legacy_prof = HandwritingStyleProfile(
+            style_id=legacy_id,
+            name="Legacy Profile Without Coding Glyphs",
+            mode_detected="calibration",
+            extracted_glyph_count=1,
+            total_target_glyphs=76,
+            extracted_chars=["a"],
+        )
+        get_style_store().put(ExtractedStyleData(profile=legacy_prof, glyph_bank=legacy_glyphs))
+
+        r_gen_leg = client.post(
+            "/api/generate",
+            json={
+                "markdown": code_md,
+                "style_id": legacy_id,
+                "settings": {"paper_type": "plain_a4", "ink_mode": "ballpoint_blue", "realism_mode": "clean"},
+            },
+        )
+        assert r_gen_leg.status_code == 200
+        assert r_gen_leg.json()["page_count"] == 1
+
+
+def test_human_margin_imperfections_and_right_edge_squeeze() -> None:
+    """Verify organic left-margin drift, bullet jitter, right-edge excess/squeeze, and zero physical clipping."""
+    from app.services.a4_compositor import get_job_store
+
+    md = (
+        "# Margin Realism Verification\n\n"
+        "When writing handwritten study notes across a ruled notebook page, human writers never start every line "
+        "at the exact same horizontal pixel coordinate. Over four to six consecutive lines, the hand tends to drift "
+        "gently inward or slightly across the red margin line before subconsciously correcting back toward the anchor column.\n\n"
+        "On the right edge of the sheet, natural handwriting does not bounce cleanly off an invisible laser-printed "
+        "vertical wall. Shorter words near the end of a line occasionally spill slightly past the soft right margin, "
+        "while longer words that almost fit get gently squeezed and angled slightly downward to avoid wrapping onto a new line.\n\n"
+        "- Bullet item one testing organic marker jitter and start offset\n"
+        "- Bullet item two checking stacked list alignment independence\n"
+        "- Bullet item three ensuring wrapped list lines avoid rigid walls\n"
+        "1. Numbered step one verifying numeric gutter jitter\n"
+        "2. Numbered step two verifying non-identical start columns\n\n"
+        "```\n"
+        "if (x == 0) {\n"
+        "    value = arr[idx] & mask | flag; // check: a + b * c != 0\n"
+        "}\n"
+        "```\n"
+    )
+
+    with TestClient(app) as client:
+        # 1. Neat mode (margin_realism=0.0): aligned left starts, zero squeeze
+        r_neat = client.post(
+            "/api/generate",
+            json={
+                "markdown": md,
+                "preset_style": "student_ballpoint",
+                "settings": {
+                    "paper_type": "three_hole_ruled",
+                    "ink_mode": "ballpoint_blue",
+                    "realism_mode": "clean",
+                    "font_size": 54.0,
+                    "margin_realism": 0.0,
+                    "seed": 42,
+                },
+            },
+        )
+        assert r_neat.status_code == 200
+        rec_neat = get_job_store().get(r_neat.json()["job_id"])
+        assert rec_neat is not None
+        neat_entries = rec_neat.page_snapshots[0]["entries"]
+        assert all(abs(float(e.get("left_offset_px", 0.0))) < 1e-4 for e in neat_entries)
+        assert all(int(e.get("tail_squeeze_chars", 0)) == 0 for e in neat_entries)
+
+        # 2. Natural mode (margin_realism=0.6): front-and-back starts, list jitter, tail squeeze / right variation
+        r_nat = client.post(
+            "/api/generate",
+            json={
+                "markdown": md,
+                "preset_style": "student_ballpoint",
+                "settings": {
+                    "paper_type": "three_hole_ruled",
+                    "ink_mode": "ballpoint_blue",
+                    "realism_mode": "clean",
+                    "font_size": 54.0,
+                    "margin_realism": 0.6,
+                    "seed": 42,
+                },
+            },
+        )
+        assert r_nat.status_code == 200
+        nat_data = r_nat.json()
+        rec_nat = get_job_store().get(nat_data["job_id"])
+        assert rec_nat is not None
+        nat_entries = rec_nat.page_snapshots[0]["entries"]
+
+        para_lefts = [float(e["left_offset_px"]) for e in nat_entries if e["kind"] == "paragraph"]
+        assert len(para_lefts) >= 8
+        assert max(para_lefts) - min(para_lefts) >= 8.0, f"Expected front-and-back left margin variation, got {para_lefts}"
+
+        list_gutters = [float(e["gutter_offset_px"]) for e in nat_entries if e.get("gutter_marker")]
+        assert len(list_gutters) >= 4
+        assert max(list_gutters) - min(list_gutters) >= 2.5, f"Expected stacked list marker jitter, got {list_gutters}"
+
+        squeezed = [e for e in nat_entries if int(e.get("tail_squeeze_chars", 0)) > 0]
+        assert len(squeezed) >= 1, "Expected at least one end-of-line squeezed word at margin_realism=0.6"
+        for sq in squeezed:
+            assert 0.87 <= float(sq["squeeze_scale_x"]) <= 0.96
+            assert float(sq["squeeze_slope_deg"]) >= 0.5
+
+        # Verify zero text clipped off the physical right edge of the A4 PNG
+        r_png = client.get(nat_data["pages"][0]["download_png_url"])
+        assert r_png.status_code == 200
+        arr = np.array(Image.open(io.BytesIO(r_png.content)).convert("RGB"))
+        assert arr.shape == (A4_H, A4_W, 3)
+        assert float(arr[260:3300, A4_W - 32 :, :].min()) > 175.0
 
 
 

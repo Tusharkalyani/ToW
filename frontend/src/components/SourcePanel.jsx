@@ -80,7 +80,7 @@ export default function SourcePanel({
   const [styleDragging, setStyleDragging] = useState(false);
   const [sampleMode, setSampleMode] = useState('auto');
   const [transcript, setTranscript] = useState('');
-  const [lastSampleFile, setLastSampleFile] = useState(null);
+  const [lastSampleFiles, setLastSampleFiles] = useState([]);
 
   const [tablePopoverOpen, setTablePopoverOpen] = useState(false);
   const [eqPopoverOpen, setEqPopoverOpen] = useState(false);
@@ -353,21 +353,21 @@ export default function SourcePanel({
   };
 
   const handleSampleFile = async (files) => {
-    const file = files?.[0];
-    if (!file) return;
-    setLastSampleFile(file);
+    const fileList = Array.from(files || []).filter(Boolean);
+    if (!fileList.length) return;
+    setLastSampleFiles(fileList);
     try {
-      await onAnalyzeFile(file, sampleMode, transcript);
+      await onAnalyzeFile(fileList, sampleMode, transcript);
     } catch {
       // Error banner is handled in App state
     }
   };
 
-  const handleFileInputChange = (e, handler) => {
-    const file = e.target.files?.[0];
+  const handleFileInputChange = (e, handler, multi = false) => {
+    const chosen = multi ? Array.from(e.target.files || []) : e.target.files?.[0] ? [e.target.files[0]] : [];
     e.target.value = '';
-    if (file) {
-      handler([file]);
+    if (chosen.length) {
+      handler(chosen);
     }
   };
 
@@ -1017,11 +1017,12 @@ export default function SourcePanel({
             <input
               ref={styleFileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              multiple
+              accept="image/png,image/jpeg,image/webp,application/pdf,.pdf"
               tabIndex={-1}
               aria-hidden="true"
               className="hidden"
-              onChange={(e) => handleFileInputChange(e, handleSampleFile)}
+              onChange={(e) => handleFileInputChange(e, handleSampleFile, true)}
             />
           </div>
 
@@ -1056,17 +1057,21 @@ export default function SourcePanel({
             </div>
           </div>
 
-          {lastSampleFile && (
+          {lastSampleFiles.length > 0 && (
             <div className="flex items-center justify-between gap-2 border-t border-paper-200 pt-2">
               <span className="truncate text-[11px] text-zinc-600">
-                <strong className="font-medium text-zinc-800">{lastSampleFile.name}</strong>
+                <strong className="font-medium text-zinc-800">
+                  {lastSampleFiles.length === 1
+                    ? lastSampleFiles[0].name
+                    : `${lastSampleFiles.length} calibration files`}
+                </strong>
               </span>
               <button
                 type="button"
                 disabled={isAnalyzing}
                 onClick={async () => {
                   try {
-                    await onAnalyzeFile(lastSampleFile, sampleMode, transcript);
+                    await onAnalyzeFile(lastSampleFiles, sampleMode, transcript);
                   } catch {
                     // Error banner is handled in App state
                   }

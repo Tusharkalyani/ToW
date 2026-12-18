@@ -6,7 +6,7 @@ export default function CalibrationModal({ open, onClose, onUploadCalibrated, is
   const dialogRef = useRef(null);
   const fileInputRef = useRef(null);
   const titleId = useId();
-  const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [modalError, setModalError] = useState('');
 
   useEffect(() => {
@@ -62,11 +62,11 @@ export default function CalibrationModal({ open, onClose, onUploadCalibrated, is
   }, [onClose]);
 
   const handleUpload = async () => {
-    if (!selectedFile) return;
+    if (!selectedFiles.length) return;
     setModalError('');
     try {
-      await onUploadCalibrated(selectedFile);
-      setSelectedFile(null);
+      await onUploadCalibrated(selectedFiles);
+      setSelectedFiles([]);
       if (fileInputRef.current) fileInputRef.current.value = '';
       dialogRef.current?.close();
     } catch (err) {
@@ -125,18 +125,20 @@ export default function CalibrationModal({ open, onClose, onUploadCalibrated, is
             </li>
             <li className="rounded-xl border border-paper-200 bg-paper-50 p-3.5">
               <p className="text-xs font-semibold uppercase tracking-wider text-ink-700">Step 3</p>
-              <p className="mt-1 font-medium text-zinc-900">Snap &amp; Extract</p>
+              <p className="mt-1 font-medium text-zinc-900">Snap &amp; Merge</p>
               <p className="mt-1 text-xs text-zinc-600">
-                Keep all 4 black corner squares visible; CV auto-rectifies perspective skew.
+                Keep all 4 corner ArUco squares visible; upload Page 1, Page 2, or both together.
               </p>
             </li>
           </ol>
 
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-paper-200 bg-paper-50 p-4">
             <div className="flex-1 min-w-[200px]">
-              <p className="font-medium text-zinc-900">Calibration Sheet (76 Glyphs + 4 Word Samples)</p>
+              <p className="font-medium text-zinc-900">
+                2-Page Coding Calibration Sheet (94 Glyphs + 3 Spacing Strips)
+              </p>
               <p className="text-xs text-zinc-600">
-                Includes A–Z, a–z, 0–9, punctuation, and fiducial perspective targets.
+                Page 1: A–Z, a–z, 0–9 &amp; common variants. Page 2: Coding syntax &amp; natural sample strips.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -146,15 +148,23 @@ export default function CalibrationModal({ open, onClose, onUploadCalibrated, is
                 className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-ink-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-ink-700"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Download PDF
+                Download 2-Page PDF
               </a>
               <a
-                href={getCalibrationTemplateUrl('png')}
-                download="handwrite_a4_calibration_sheet.png"
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-paper-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-paper-100"
+                href={getCalibrationTemplateUrl('png', 1)}
+                download="handwrite_a4_calibration_sheet_p1.png"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-paper-100"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Download PNG
+                Page 1 PNG
+              </a>
+              <a
+                href={getCalibrationTemplateUrl('png', 2)}
+                download="handwrite_a4_calibration_sheet_p2.png"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-paper-100"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Page 2 PNG
               </a>
             </div>
           </div>
@@ -164,32 +174,37 @@ export default function CalibrationModal({ open, onClose, onUploadCalibrated, is
               htmlFor="calibration-upload-input"
               className="block text-xs font-semibold uppercase tracking-wider text-zinc-600"
             >
-              Upload Filled Calibration Sheet
+              Upload Filled Sheet(s) — 1 or 2 Images or Multi-Page PDF
             </label>
             <div className="mt-2.5 flex flex-wrap items-center gap-3">
               <input
                 id="calibration-upload-input"
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                multiple
+                accept="image/png,image/jpeg,image/webp,application/pdf,.pdf"
                 onChange={(e) => {
                   setModalError('');
-                  setSelectedFile(e.target.files?.[0] || null);
+                  setSelectedFiles(Array.from(e.target.files || []));
                 }}
                 className="block flex-1 min-w-[200px] text-xs text-zinc-700 file:mr-3 file:rounded-lg file:border-0 file:bg-ink-50 file:px-3 file:py-2 file:text-xs file:font-medium file:text-ink-700 hover:file:bg-ink-100"
               />
               <button
                 type="button"
-                disabled={!selectedFile || isAnalyzing}
+                disabled={!selectedFiles.length || isAnalyzing}
                 onClick={handleUpload}
                 className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {selectedFile ? (
+                {selectedFiles.length ? (
                   <FileCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
                   <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                {isAnalyzing ? 'Extracting Glyphs…' : 'Analyze Filled Sheet'}
+                {isAnalyzing
+                  ? 'Extracting Glyphs…'
+                  : selectedFiles.length > 1
+                  ? `Analyze ${selectedFiles.length} Sheets`
+                  : 'Analyze Filled Sheet'}
               </button>
             </div>
             {modalError && (

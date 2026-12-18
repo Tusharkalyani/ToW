@@ -15,14 +15,18 @@ from typing import Any, Literal, Optional
 
 import cv2
 import numpy as np
+import pymupdf as fitz
 from PIL import Image, ImageOps
 
 from app.assets.asset_builder import (
     CAL_FIDUCIAL_CENTERS,
+    CAL_FIDUCIAL_SIZE,
     CAL_H,
+    CAL_PAGE_ARUCO_IDS,
     CAL_W,
     CALIBRATION_GLYPHS,
     get_calibration_grid_spec,
+    get_legacy_v1_grid_spec,
 )
 from app.config import STYLES_DIR, Settings, get_settings
 from app.models.schemas import HandwritingStyleProfile
@@ -32,7 +36,7 @@ logger = logging.getLogger(__name__)
 _XHEIGHT_CHARS = set("acemnorsuvwxz")
 _ASCENDER_CHARS = set("bdfhkltABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _DESCENDER_CHARS = set("gjpqy")
-_PUNCT_SMALL = set(".,:;!?'\"-*~`")
+_PUNCT_SMALL = set(".,:;!?'\"-*~`^_=+")
 
 
 def _compute_bleed_rgb(ink_rgb: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -218,6 +222,75 @@ def _order_quad_points(pts: np.ndarray) -> np.ndarray:
     return np.array([tl, tr, bl, br], dtype=np.float32)
 
 
+def _detect_aruco_calibration_page(rgb: np.ndarray) -> Optional[tuple[int, np.ndarray]]:
+    """Detect page 1 (IDs 0-3) or page 2 (IDs 4-7) ArUco markers and warp to canonical CAL_W x CAL_H."""
+    if not hasattr(cv2, "aruco"):
+        return None
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    detector = cv2.aruco.ArucoDetector(aruco_dict, params)
+
+    corners, ids, _ = detector.detectMarkers(gray)
+    if ids is None or len(ids) < 2:
+        # Retry after illumination normalization in case of uneven smartphone shadow
+        h, w = gray.shape[:2]
+        sigma = max(21.0, min(w, h) / 18.0)
+        bg = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), sigmaX=sigma)
+        norm = np.clip(255.0 - np.clip(bg - gray.astype(np.float32), 0.0, 255.0), 0.0, 255.0).astype(np.uint8)
+        corners, ids, _ = detector.detectMarkers(norm)
+
+    if ids is None or len(ids) < 2:
+        return None
+
+    detected_map: dict[int, np.ndarray] = {}
+    for c, mid in zip(corners, ids.flatten()):
+        detected_map[int(mid)] = np.asarray(c[0], dtype=np.float32).reshape(4, 2)
+
+    best_page: Optional[int] = None
+    best_matches: list[tuple[int, int]] = []
+    for p_num, page_ids in CAL_PAGE_ARUCO_IDS.items():
+        matches = [(slot_idx, m_id) for slot_idx, m_id in enumerate(page_ids) if m_id in detected_map]
+        if len(matches) > len(best_matches):
+            best_matches = matches
+            best_page = p_num
+
+    if best_page is None or len(best_matches) < 2:
+        return None
+
+    half = CAL_FIDUCIAL_SIZE // 2
+    src_pts: list[np.ndarray] = []
+    dst_pts: list[np.ndarray] = []
+    for slot_idx, m_id in best_matches:
+        cx, cy = CAL_FIDUCIAL_CENTERS[slot_idx]
+        x0 = float(cx - half) - 0.5
+        y0 = float(cy - half) - 0.5
+        x1 = x0 + float(CAL_FIDUCIAL_SIZE)
+        y1 = y0 + float(CAL_FIDUCIAL_SIZE)
+        canonical_corners = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float32)
+        src_pts.append(detected_map[m_id])
+        dst_pts.append(canonical_corners)
+
+    src_arr = np.concatenate(src_pts, axis=0)
+    dst_arr = np.concatenate(dst_pts, axis=0)
+    H, _ = cv2.findHomography(src_arr, dst_arr, method=0)
+    if H is None or not np.isfinite(H).all():
+        return None
+    det = float(np.linalg.det(H[:2, :2]))
+    if abs(det) < 1e-4:
+        return None
+
+    warped = cv2.warpPerspective(
+        rgb,
+        H,
+        (CAL_W, CAL_H),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return best_page, warped
+
+
 def _detect_calibration_fiducials(rgb: np.ndarray) -> Optional[np.ndarray]:
     """Detect the 4 nested concentric corner fiducial targets on a photographed Calibration Sheet."""
     h, w = rgb.shape[:2]
@@ -379,7 +452,7 @@ def _segment_ink_from_cell(
 
     # Remove faint residual 1px horizontal guide remnants if weakly connected
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
-    min_area = 5 if is_small_punct else 11
+    min_area = 4 if is_small_punct else 11
     filtered = np.zeros_like(fg)
     for lbl in range(1, num_labels):
         area = int(stats[lbl, cv2.CC_STAT_AREA])
@@ -398,7 +471,7 @@ def _segment_ink_from_cell(
         filtered[labels == lbl] = 1
 
     active_px = int(filtered.sum())
-    if active_px < (5 if is_small_punct else 18):
+    if active_px < (4 if is_small_punct else 18):
         return None
 
     ys, xs = np.where(filtered > 0)
@@ -572,6 +645,123 @@ def _measure_slant_and_metrics(
     }
 
 
+def _measure_natural_strip_metrics(
+    strips: list[tuple[str, np.ndarray, np.ndarray]],
+) -> Optional[dict[str, float]]:
+    """Measure true inter-letter spacing, word spacing, slant, cursive flow, and rhythm from natural strips."""
+    if not strips:
+        return None
+
+    slant_samples: list[float] = []
+    sw_samples: list[float] = []
+    xh_samples: list[float] = []
+    aspect_samples: list[float] = []
+    char_gaps: list[float] = []
+    word_gaps: list[float] = []
+    waviness_samples: list[float] = []
+    cursive_samples: list[float] = []
+
+    for label, ink_mask, darkness in strips:
+        if int(ink_mask.sum()) < 45:
+            continue
+        sh, sw = ink_mask.shape[:2]
+
+        # Stroke width via distance transform
+        dist = cv2.distanceTransform(ink_mask, cv2.DIST_L2, 5)
+        nz_dist = dist[ink_mask > 0]
+        stroke_w = float(np.clip(np.percentile(nz_dist, 85) * 2.0, 1.4, 24.0)) if len(nz_dist) else 3.5
+        sw_samples.append(stroke_w)
+
+        # Word-flow slant angle via vertical-projection variance sweep
+        best_angle = 0.0
+        best_score = -1.0
+        for angle in np.linspace(-22.0, 22.0, 31):
+            shear = math.tan(math.radians(angle))
+            M = np.array([[1.0, shear, -shear * sh * 0.5], [0.0, 1.0, 0.0]], dtype=np.float32)
+            warped = cv2.warpAffine(ink_mask, M, (sw, sh), flags=cv2.INTER_NEAREST, borderValue=0)
+            col_proj = warped.sum(axis=0).astype(np.float64)
+            score = float(np.sum(col_proj * col_proj))
+            if score > best_score:
+                best_score = score
+                best_angle = float(angle)
+        slant_samples.append(float(np.clip(best_angle, -22.0, 22.0)))
+
+        # Connected components merged by horizontal overlap (keeps i-dots & '=' bars together)
+        num_cc, _lbls, stats, _ = cv2.connectedComponentsWithStats(ink_mask, connectivity=8)
+        raw_boxes: list[tuple[int, int, int, int]] = []
+        for idx in range(1, num_cc):
+            area = int(stats[idx, cv2.CC_STAT_AREA])
+            bx = int(stats[idx, cv2.CC_STAT_LEFT])
+            by = int(stats[idx, cv2.CC_STAT_TOP])
+            bw = int(stats[idx, cv2.CC_STAT_WIDTH])
+            bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+            if area < 5 or bw < 2 or bh < 2:
+                continue
+            raw_boxes.append((bx, by, bx + bw, by + bh))
+
+        if not raw_boxes:
+            continue
+        raw_boxes.sort(key=lambda b: b[0])
+        clusters: list[list[int]] = []
+        for x0, y0, x1, y1 in raw_boxes:
+            if clusters and x0 <= clusters[-1][2] - 1:
+                clusters[-1][0] = min(clusters[-1][0], x0)
+                clusters[-1][1] = min(clusters[-1][1], y0)
+                clusters[-1][2] = max(clusters[-1][2], x1)
+                clusters[-1][3] = max(clusters[-1][3], y1)
+            else:
+                clusters.append([x0, y0, x1, y1])
+
+        heights = sorted((c[3] - c[1]) for c in clusters)
+        body_heights = [ch for ch in heights if ch >= max(10, stroke_w * 2.5)]
+        strip_xh = float(np.clip(np.percentile(body_heights, 42) if body_heights else statistics.median(heights), 14.0, 120.0))
+        xh_samples.append(strip_xh)
+
+        for x0, y0, x1, y1 in clusters:
+            cw_c = float(x1 - x0)
+            ch_c = float(y1 - y0)
+            if 0.55 * strip_xh <= ch_c <= 1.75 * strip_xh and cw_c < 1.55 * strip_xh:
+                aspect_samples.append(cw_c / max(1.0, ch_c))
+
+        # Inter-cluster horizontal gaps -> true char spacing & word spacing
+        n_expected_words = max(1, len(label.split()))
+        n_expected_chars = max(1, len(label.replace(" ", "")))
+        for k in range(len(clusters) - 1):
+            gap = float(clusters[k + 1][0] - clusters[k][2])
+            if 0.0 <= gap <= 0.45 * strip_xh:
+                char_gaps.append(gap / strip_xh)
+            elif 0.45 * strip_xh < gap <= 2.8 * strip_xh:
+                word_gaps.append(gap / strip_xh)
+
+        # Cursive index from merged cluster count vs expected character count
+        if n_expected_chars >= 3:
+            expected_gaps = max(1, n_expected_chars - n_expected_words)
+            observed_clusters = len(clusters)
+            ligature_clusters = sum(1 for c in clusters if (c[2] - c[0]) > 1.35 * strip_xh)
+            merge_ratio = float(np.clip(1.0 - max(0, observed_clusters - n_expected_words) / expected_gaps, 0.0, 1.0))
+            wide_ratio = float(np.clip(ligature_clusters / max(1, observed_clusters) * 1.4, 0.0, 1.0))
+            cursive_samples.append(float(np.clip(0.60 * merge_ratio + 0.40 * wide_ratio, 0.06, 0.94)))
+
+        # Baseline stroke rhythm from vertical jitter across letter bottoms
+        bottoms = [float(c[3]) for c in clusters if (c[3] - c[1]) >= 0.45 * strip_xh and (c[3] - c[1]) <= 1.65 * strip_xh]
+        if len(bottoms) >= 3:
+            waviness_samples.append(float(np.clip((np.std(bottoms) / strip_xh) * 2.2, 0.08, 0.95)))
+
+    if not xh_samples:
+        return None
+
+    return {
+        "x_height_px": float(np.clip(statistics.median(xh_samples), 16.0, 110.0)),
+        "stroke_width_px": float(np.clip(statistics.median(sw_samples), 1.4, 24.0)) if sw_samples else 3.5,
+        "slant_angle_deg": float(np.clip(statistics.median(slant_samples), -22.0, 22.0)) if slant_samples else 0.0,
+        "letter_aspect_ratio": float(np.clip(statistics.median(aspect_samples), 0.40, 1.35)) if aspect_samples else 0.72,
+        "char_spacing_ratio": float(np.clip(statistics.median(char_gaps), 0.04, 0.36)) if char_gaps else 0.14,
+        "word_spacing_ratio": float(np.clip(statistics.median(word_gaps), 0.35, 1.25)) if word_gaps else 0.60,
+        "baseline_waviness": float(np.clip(statistics.median(waviness_samples), 0.08, 0.95)) if waviness_samples else 0.32,
+        "cursive_index": float(np.clip(statistics.median(cursive_samples), 0.06, 0.94)) if cursive_samples else 0.25,
+    }
+
+
 def _sample_ink_color_and_patch(
     rgb: np.ndarray, ink_mask: np.ndarray
 ) -> tuple[tuple[int, int, int], float, Optional[np.ndarray]]:
@@ -611,10 +801,10 @@ def _build_preview_strip(
     # Draw subtle baseline
     cv2.line(canvas, (16, 62), (strip_w - 16, 62), (186, 206, 228), 1)
 
-    sample_order = list("Abcdeghkmpqrtxy0123456789?!")
+    sample_order = list("Abcdeghkmpqrtxy0123456789()[]{}=+-*/;:#@&?!")
     chars_to_draw = [c for c in sample_order if c in glyph_bank]
     if not chars_to_draw:
-        chars_to_draw = list(glyph_bank.keys())[:18]
+        chars_to_draw = list(glyph_bank.keys())[:22]
 
     if chars_to_draw:
         cursor_x = 18
@@ -785,82 +975,163 @@ class StyleExtractorService:
         mode: Literal["auto", "calibration", "freeform"] = "auto",
         transcript: Optional[str] = None,
         sample_name: str = "Uploaded Handwriting Sample",
+        base_style: Optional[ExtractedStyleData] = None,
     ) -> ExtractedStyleData:
-        pil_img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
-        rgb = np.array(pil_img)
+        pages = self.decode_reference_bytes(image_bytes)
+        return self.analyze_reference_pages(
+            pages_rgb=pages,
+            mode=mode,
+            transcript=transcript,
+            sample_name=sample_name,
+            base_style=base_style,
+        )
+
+    @staticmethod
+    def decode_reference_bytes(file_bytes: bytes, filename: str = "") -> list[np.ndarray]:
+        """Decode an image or multi-page PDF into ordered RGB numpy arrays."""
+        is_pdf = filename.lower().endswith(".pdf") or file_bytes[:5] == b"%PDF-"
+        if is_pdf:
+            doc = fitz.open(stream=file_bytes, filetype="pdf")
+            try:
+                pages: list[np.ndarray] = []
+                for idx in range(min(len(doc), 6)):
+                    pix = doc[idx].get_pixmap(dpi=200, alpha=False)
+                    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    if pix.n == 4:
+                        arr = arr[:, :, :3]
+                    elif pix.n == 1:
+                        arr = np.repeat(arr, 3, axis=2)
+                    pages.append(arr.copy())
+                return pages
+            finally:
+                doc.close()
+
+        pil_img = ImageOps.exif_transpose(Image.open(io.BytesIO(file_bytes))).convert("RGB")
+        return [np.array(pil_img)]
+
+    def analyze_reference_pages(
+        self,
+        pages_rgb: list[tuple[np.ndarray, str]] | list[np.ndarray],
+        mode: Literal["auto", "calibration", "freeform"] = "auto",
+        transcript: Optional[str] = None,
+        sample_name: str = "Uploaded Handwriting Sample",
+        base_style: Optional[ExtractedStyleData] = None,
+    ) -> ExtractedStyleData:
+        if not pages_rgb:
+            raise ValueError("No valid pages or images provided.")
+        norm_pages: list[np.ndarray] = [
+            item[0] if isinstance(item, tuple) else item for item in pages_rgb
+        ]
         warnings: list[str] = []
 
-        # Attempt calibration sheet detection if auto or calibration
-        fiducial_quad = _detect_calibration_fiducials(rgb) if mode in {"auto", "calibration"} else None
+        if mode in {"auto", "calibration"}:
+            detected_warps: list[tuple[int, np.ndarray, dict[str, Any]]] = []
+            for rgb in norm_pages:
+                aruco_res = _detect_aruco_calibration_page(rgb)
+                if aruco_res is not None:
+                    p_num, warped = aruco_res
+                    detected_warps.append((p_num, warped, get_calibration_grid_spec(page=p_num)))
+                    continue
+                legacy_quad = _detect_calibration_fiducials(rgb)
+                if legacy_quad is not None:
+                    warped = _warp_to_calibration_canvas(rgb, legacy_quad)
+                    detected_warps.append((1, warped, get_legacy_v1_grid_spec()))
 
-        if mode == "calibration" and fiducial_quad is None:
-            warnings.append(
-                "Could not locate all 4 corner calibration markers; falling back to freeform style analysis."
-            )
-
-        if fiducial_quad is not None:
-            return self._extract_from_calibration(rgb, fiducial_quad, sample_name, warnings)
-
-        return self._extract_from_freeform(rgb, transcript, sample_name, warnings)
-
-    def _extract_from_calibration(
-        self,
-        rgb: np.ndarray,
-        fiducial_quad: np.ndarray,
-        sample_name: str,
-        warnings: list[str],
-    ) -> ExtractedStyleData:
-        warped = _warp_to_calibration_canvas(rgb, fiducial_quad)
-        spec = get_calibration_grid_spec()
-
-        raw_glyphs: dict[str, dict[str, Any]] = {}
-        word_samples: dict[str, GlyphTemplate] = {}
-        all_ink_pixels: list[np.ndarray] = []
-        xheight_samples: list[float] = []
-
-        for cell in spec["cells"]:
-            label = cell["label"]
-            kind = cell["kind"]
-            x, y, w, h = cell["x"], cell["y"], cell["w"], cell["h"]
-            pad = 4
-            crop = warped[y + pad : y + h - pad, x + pad : x + w - pad]
-            base_y_crop = (cell["baseline_y_frac"] * h) - pad
-            seg = _segment_ink_from_cell(crop, base_y_crop, is_small_punct=(label in _PUNCT_SMALL))
-            if seg is None:
-                continue
-            alpha, intensity, (gx, gy, gw, gh), ink_px = seg
-            all_ink_pixels.append(ink_px)
-
-            if kind == "glyph":
-                raw_glyphs[label] = {
-                    "alpha": alpha,
-                    "intensity": intensity,
-                    "gx": gx,
-                    "gy": gy,
-                    "gw": gw,
-                    "gh": gh,
-                    "base_y": base_y_crop,
-                }
-                if label in _XHEIGHT_CHARS:
-                    xheight_samples.append(float(gh))
-            else:
-                # Word sample
-                word_samples[label] = GlyphTemplate(
-                    char=label,
-                    alpha=alpha,
-                    intensity=intensity,
-                    baseline_offset=(gy + gh - base_y_crop) / max(12.0, float(h) * 0.32),
-                    height_ratio=gh / max(12.0, float(h) * 0.32),
-                    width_ratio=gw / max(12.0, float(h) * 0.32),
-                    source="calibration",
+            if detected_warps:
+                return self._extract_from_calibration_pages(
+                    detected_warps=detected_warps,
+                    sample_name=sample_name,
+                    warnings=warnings,
+                    base_style=base_style,
                 )
 
-        # Normalize against measured median x-height (or calibration template x-height ~45px)
-        ref_x_height = float(statistics.median(xheight_samples)) if len(xheight_samples) >= 3 else 45.0
+            if mode == "calibration":
+                warnings.append(
+                    "Could not locate corner calibration markers; falling back to freeform style analysis."
+                )
+
+        return self._extract_from_freeform(norm_pages[0], transcript, sample_name, warnings)
+
+    def _extract_from_calibration_pages(
+        self,
+        detected_warps: list[tuple[int, np.ndarray, dict[str, Any]]],
+        sample_name: str,
+        warnings: list[str],
+        base_style: Optional[ExtractedStyleData] = None,
+    ) -> ExtractedStyleData:
+        raw_glyphs: dict[str, list[dict[str, Any]]] = {}
+        word_samples: dict[str, GlyphTemplate] = dict(base_style.word_samples) if base_style else {}
+        all_ink_pixels: list[np.ndarray] = []
+        xheight_samples: list[float] = []
+        natural_strips: list[tuple[str, np.ndarray, np.ndarray]] = []
+        natural_preview_crop: Optional[np.ndarray] = None
+        pages_detected: set[int] = set(base_style.profile.calibration_pages) if base_style else set()
+
+        for page_num, warped, spec in detected_warps:
+            pages_detected.add(int(page_num))
+            for cell in spec["cells"]:
+                label = cell["label"]
+                kind = cell["kind"]
+                x, y, w, h = cell["x"], cell["y"], cell["w"], cell["h"]
+                pad = 4
+                crop = warped[y + pad : y + h - pad, x + pad : x + w - pad]
+                base_y_crop = (cell["baseline_y_frac"] * h) - pad
+                seg = _segment_ink_from_cell(crop, base_y_crop, is_small_punct=(label in _PUNCT_SMALL))
+                if seg is None:
+                    continue
+                alpha, intensity, (gx, gy, gw, gh), ink_px = seg
+                all_ink_pixels.append(ink_px)
+
+                if kind == "glyph":
+                    raw_glyphs.setdefault(label, []).append(
+                        {
+                            "alpha": alpha,
+                            "intensity": intensity,
+                            "gx": gx,
+                            "gy": gy,
+                            "gw": gw,
+                            "gh": gh,
+                            "base_y": base_y_crop,
+                        }
+                    )
+                    if label in _XHEIGHT_CHARS:
+                        xheight_samples.append(float(gh))
+                else:
+                    # Natural sample strip or word sample
+                    word_samples[label] = GlyphTemplate(
+                        char=label,
+                        alpha=alpha,
+                        intensity=intensity,
+                        baseline_offset=(gy + gh - base_y_crop) / max(12.0, float(h) * 0.28),
+                        height_ratio=gh / max(12.0, float(h) * 0.28),
+                        width_ratio=gw / max(12.0, float(h) * 0.28),
+                        source="calibration",
+                    )
+                    if kind == "natural_strip":
+                        strip_mask = (alpha > 0.28).astype(np.uint8)
+                        natural_strips.append((label, strip_mask, intensity))
+                        if natural_preview_crop is None:
+                            natural_preview_crop = crop[
+                                max(0, gy - 6) : min(crop.shape[0], gy + gh + 6),
+                                max(0, gx - 8) : min(crop.shape[1], gx + gw + 8),
+                            ]
+
+        strip_metrics = _measure_natural_strip_metrics(natural_strips)
+
+        # Normalize against measured Page 1 x-height, else base profile, else Page 2 natural strip x-height, else ~45px
+        if len(xheight_samples) >= 3:
+            ref_x_height = float(statistics.median(xheight_samples))
+        elif base_style is not None and base_style.profile.x_height_px >= 16.0:
+            ref_x_height = float(base_style.profile.x_height_px)
+        elif strip_metrics is not None:
+            ref_x_height = float(strip_metrics["x_height_px"])
+        else:
+            ref_x_height = 45.0
         ref_x_height = float(np.clip(ref_x_height, 20.0, 90.0))
 
-        glyph_bank: dict[str, list[GlyphTemplate]] = {}
-        # Assemble combined foreground collage with clean synthetic grayscale intensities
+        glyph_bank: dict[str, list[GlyphTemplate]] = (
+            {ch: list(tmpls) for ch, tmpls in base_style.glyph_bank.items()} if base_style else {}
+        )
         combined_ink_mask = np.zeros((360, 720), dtype=np.uint8)
         combined_gray = np.full((360, 720), 255, dtype=np.uint8)
         combined_rgb = np.full((360, 720, 3), 255, dtype=np.uint8)
@@ -868,37 +1139,41 @@ class StyleExtractorService:
         asc_heights: list[float] = []
         desc_offsets: list[float] = []
 
-        for ch, gdata in raw_glyphs.items():
-            gh, gw = gdata["gh"], gdata["gw"]
-            base_off = (gdata["gy"] + gh - gdata["base_y"]) / ref_x_height
-            tmpl = GlyphTemplate(
-                char=ch,
-                alpha=gdata["alpha"],
-                intensity=gdata["intensity"],
-                baseline_offset=base_off,
-                height_ratio=gh / ref_x_height,
-                width_ratio=gw / ref_x_height,
-                source="calibration",
-            )
-            glyph_bank[ch] = [tmpl]
-            if ch in _ASCENDER_CHARS:
-                asc_heights.append(gh / ref_x_height)
-            if ch in _DESCENDER_CHARS and base_off > 0.05:
-                desc_offsets.append(base_off)
+        for ch, gdata_list in raw_glyphs.items():
+            target_list = glyph_bank.setdefault(ch, [])
+            for gdata in gdata_list:
+                gh, gw = gdata["gh"], gdata["gw"]
+                base_off = (gdata["gy"] + gh - gdata["base_y"]) / ref_x_height
+                tmpl = GlyphTemplate(
+                    char=ch,
+                    alpha=gdata["alpha"],
+                    intensity=gdata["intensity"],
+                    baseline_offset=base_off,
+                    height_ratio=gh / ref_x_height,
+                    width_ratio=gw / ref_x_height,
+                    source="calibration",
+                )
+                target_list.append(tmpl)
+                if ch in _ASCENDER_CHARS:
+                    asc_heights.append(gh / ref_x_height)
+                if ch in _DESCENDER_CHARS and base_off > 0.05:
+                    desc_offsets.append(base_off)
 
-            if cursor_x + gw + 10 >= 704:
-                cursor_x = 12
-                cursor_y += row_max_h + 10
-                row_max_h = 0
-            if cursor_y + gh < 350 and cursor_x + gw < 704:
-                combined_ink_mask[cursor_y : cursor_y + gh, cursor_x : cursor_x + gw] = (
-                    gdata["alpha"] > 0.30
-                ).astype(np.uint8)
-                g_patch = np.clip(255.0 - gdata["intensity"] * 220.0, 15, 255).astype(np.uint8)
-                combined_gray[cursor_y : cursor_y + gh, cursor_x : cursor_x + gw] = g_patch
-                combined_rgb[cursor_y : cursor_y + gh, cursor_x : cursor_x + gw] = g_patch[:, :, None]
-                cursor_x += gw + 8
-                row_max_h = max(row_max_h, gh)
+                if cursor_x + gw + 10 >= 704:
+                    cursor_x = 12
+                    cursor_y += row_max_h + 10
+                    row_max_h = 0
+                if cursor_y + gh < 350 and cursor_x + gw < 704:
+                    combined_ink_mask[cursor_y : cursor_y + gh, cursor_x : cursor_x + gw] = (
+                        gdata["alpha"] > 0.30
+                    ).astype(np.uint8)
+                    g_patch = np.clip(255.0 - gdata["intensity"] * 220.0, 15, 255).astype(np.uint8)
+                    combined_gray[cursor_y : cursor_y + gh, cursor_x : cursor_x + gw] = g_patch
+                    combined_rgb[cursor_y : cursor_y + gh, cursor_x : cursor_x + gw] = g_patch[:, :, None]
+                    cursor_x += gw + 8
+                    row_max_h = max(row_max_h, gh)
+            if len(target_list) > 4:
+                glyph_bank[ch] = target_list[-4:]
 
         if all_ink_pixels:
             merged_px = np.concatenate(all_ink_pixels, axis=0)
@@ -909,6 +1184,11 @@ class StyleExtractorService:
             pressure_contrast = float(np.clip(np.std(luma_vals) / 55.0, 0.10, 0.85))
             rel = np.clip(luma_vals / max(12.0, float(np.median(luma_vals))), 0.72, 1.28).astype(np.float32)
             ink_patch = cv2.GaussianBlur(np.resize(rel, 1024).reshape(32, 32), (3, 3), 0)
+        elif base_style is not None:
+            med_rgb = base_style.profile.ink_rgb
+            ink_sat = base_style.profile.ink_saturation
+            pressure_contrast = base_style.profile.pressure_contrast
+            ink_patch = base_style.ink_texture_patch
         else:
             med_rgb = (24, 52, 128)
             ink_sat = 0.65
@@ -916,20 +1196,48 @@ class StyleExtractorService:
             ink_patch = None
 
         bleed_rgb = _compute_bleed_rgb(med_rgb)
-        metrics = _measure_slant_and_metrics(combined_ink_mask, combined_gray, combined_rgb)
+        has_boxed_collage = int(combined_ink_mask.sum()) >= 30
+        boxed_metrics = (
+            _measure_slant_and_metrics(combined_ink_mask, combined_gray, combined_rgb)
+            if has_boxed_collage
+            else None
+        )
+
+        if strip_metrics is not None and boxed_metrics is not None:
+            metrics = {
+                "stroke_width_px": 0.65 * strip_metrics["stroke_width_px"] + 0.35 * boxed_metrics["stroke_width_px"],
+                "slant_angle_deg": 0.75 * strip_metrics["slant_angle_deg"] + 0.25 * boxed_metrics["slant_angle_deg"],
+                "letter_aspect_ratio": 0.55 * strip_metrics["letter_aspect_ratio"] + 0.45 * boxed_metrics["letter_aspect_ratio"],
+                "char_spacing_ratio": strip_metrics["char_spacing_ratio"],
+                "word_spacing_ratio": strip_metrics["word_spacing_ratio"],
+                "baseline_waviness": strip_metrics["baseline_waviness"],
+                "cursive_index": strip_metrics["cursive_index"],
+            }
+        elif strip_metrics is not None:
+            metrics = strip_metrics
+        elif boxed_metrics is not None:
+            metrics = boxed_metrics
+        else:
+            metrics = _measure_slant_and_metrics(combined_ink_mask, combined_gray, combined_rgb)
+
         asc_ratio = float(np.clip(statistics.median(asc_heights), 1.15, 1.95)) if asc_heights else 1.42
         desc_ratio = float(np.clip(statistics.median(desc_offsets), 0.15, 0.85)) if desc_offsets else 0.36
 
-        # Select closest fallback font hint based on measured slant/cursive/stroke metrics
-        hint = _choose_fallback_font_hint(metrics["slant_angle_deg"], metrics["cursive_index"], metrics["stroke_width_px"])
-        preview_b64 = _build_preview_strip(glyph_bank, med_rgb)
+        hint = _choose_fallback_font_hint(
+            metrics["slant_angle_deg"], metrics["cursive_index"], metrics["stroke_width_px"]
+        )
+        preview_b64 = _build_preview_strip(
+            glyph_bank,
+            med_rgb,
+            sample_rgb=natural_preview_crop if len(glyph_bank) < 6 else None,
+        )
 
-        if len(glyph_bank) < 20:
+        if len(glyph_bank) < 16:
             warnings.append(
                 f"Only {len(glyph_bank)} filled cells detected on the calibration sheet; missing characters will use style-matched synthesis."
             )
 
-        style_id = f"sty_{uuid.uuid4().hex[:12]}"
+        style_id = base_style.profile.style_id if base_style is not None else f"sty_{uuid.uuid4().hex[:12]}"
         profile = HandwritingStyleProfile(
             style_id=style_id,
             name=sample_name,
@@ -955,6 +1263,8 @@ class StyleExtractorService:
             extracted_glyph_count=len(glyph_bank),
             total_target_glyphs=len(CALIBRATION_GLYPHS),
             extracted_chars=sorted(glyph_bank.keys()),
+            calibration_pages=sorted(pages_detected),
+            natural_strip_measured=bool(strip_metrics is not None),
             preview_strip_b64=preview_b64,
             warnings=warnings,
         )

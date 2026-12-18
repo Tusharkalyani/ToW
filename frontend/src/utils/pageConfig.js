@@ -38,6 +38,7 @@ export const DEFAULT_STYLE_SETTINGS = {
   kerning_jitter: 0.4,
   pressure_variance: 0.45,
   cursive_connect: 0.28,
+  margin_realism: 0.5,
   seed: 42,
   engine: 'hybrid',
   use_dataset_variants: true,

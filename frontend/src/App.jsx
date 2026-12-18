@@ -1263,11 +1263,16 @@ export default function App() {
     }
   };
 
-  const handleAnalyzeStyle = async (file, mode = 'auto', transcript = '') => {
+  const handleAnalyzeStyle = async (fileOrFiles, mode = 'auto', transcript = '') => {
     setErrorMsg('');
     setIsAnalyzing(true);
     try {
-      const prof = await analyzeStyleReference({ file, mode, transcript });
+      const filesList = Array.isArray(fileOrFiles)
+        ? fileOrFiles
+        : fileOrFiles && typeof fileOrFiles.length === 'number' && !fileOrFiles.name
+        ? Array.from(fileOrFiles)
+        : [fileOrFiles];
+      const prof = await analyzeStyleReference({ files: filesList, mode, transcript });
       setStyleProfile(prof);
       const nextGlobal = {
         ...latestRef.current.globalSettings,
@@ -1607,7 +1612,7 @@ export default function App() {
       <CalibrationModal
         open={calibrationOpen}
         onClose={() => setCalibrationOpen(false)}
-        onUploadCalibrated={(file) => handleAnalyzeStyle(file, 'calibration', '')}
+        onUploadCalibrated={(files) => handleAnalyzeStyle(files, 'calibration', '')}
         isAnalyzing={isAnalyzing}
       />
     </div>

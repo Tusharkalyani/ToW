@@ -119,6 +119,20 @@ class RenderedLine:
 
 
 @dataclass
+class WrappedLinePlan:
+    """One wrapped line together with organic margin placement and end-of-line squeeze dynamics."""
+
+    spans: list[InlineSpan]
+    left_offset_px: float = 0.0
+    gutter_offset_px: float = 0.0
+    right_margin_delta_px: float = 0.0
+    tail_squeeze_chars: int = 0
+    squeeze_scale_x: float = 1.0
+    squeeze_char_sp_mult: float = 1.0
+    squeeze_slope_deg: float = 0.0
+
+
+@dataclass
 class PreparedStyle:
     """Engine-specific prepared state for fast repeated glyph/line synthesis."""
 
@@ -379,6 +393,10 @@ class HandwritingEngine(ABC):
         target_x_height_px: float,
         max_line_width_px: float,
         line_seed: int,
+        tail_squeeze_chars: int = 0,
+        squeeze_scale_x: float = 1.0,
+        squeeze_char_sp_mult: float = 1.0,
+        squeeze_slope_deg: float = 0.0,
     ) -> RenderedLine:
         """Synthesize a complete line of styled handwritten text."""
 
@@ -555,6 +573,10 @@ class HybridGlyphEngine(HandwritingEngine):
         target_x_height_px: float,
         max_line_width_px: float,
         line_seed: int,
+        tail_squeeze_chars: int = 0,
+        squeeze_scale_x: float = 1.0,
+        squeeze_char_sp_mult: float = 1.0,
+        squeeze_slope_deg: float = 0.0,
     ) -> RenderedLine:
         raw_flat = "".join(s.text for s in spans)
         if not raw_flat.strip():
@@ -567,12 +589,13 @@ class HybridGlyphEngine(HandwritingEngine):
                 pooling_mask=np.zeros((h_empty, 8), dtype=np.float32),
             )
 
-        if settings.hebrew_rtl_auto and contains_hebrew("".join(s.text for s in spans if not s.is_math)):
+        is_rtl_line = settings.hebrew_rtl_auto and contains_hebrew("".join(s.text for s in spans if not s.is_math))
+        if is_rtl_line:
             spans = _reorder_spans_for_bidi(spans)
 
         flat_text = "".join(s.text for s in spans)
-        prof = prepared.style_data.profile
         char_plans = planner.plan_characters(flat_text, target_x_height_px, line_seed)
+        prof = prepared.style_data.profile
         drift_curve = planner.build_line_drift_curve(max_line_width_px)
 
         # Pre-render inline equations so canvas height/width expand cleanly for fractions/roots
@@ -600,9 +623,9 @@ class HybridGlyphEngine(HandwritingEngine):
         char_sp_base = prof.char_spacing_ratio * target_x_height_px
         word_sp_base = prof.word_spacing_ratio * target_x_height_px
 
-        # Allocate generous line strip canvas (expanding vertically if tall inline math is present)
+        # Allocate generous line strip canvas (expanding vertically if tall inline math or tail slope is present)
         top_pad = int(round(target_x_height_px * 1.75))
-        bot_pad = int(round(target_x_height_px * 1.25))
+        bot_pad = int(round(target_x_height_px * 1.48))
         base_nom = top_pad + 16
         base_h = top_pad + bot_pad + 36
         for mb in math_boxes.values():
@@ -619,6 +642,10 @@ class HybridGlyphEngine(HandwritingEngine):
 
         cursor_x = 16.0
         char_idx = 0
+        total_chars = len(flat_text)
+        has_tail_squeeze = tail_squeeze_chars > 0 and squeeze_scale_x < 0.995
+        squeeze_start_idx = max(0, total_chars - tail_squeeze_chars)
+        squeeze_start_x: Optional[float] = None
         prev_char: Optional[str] = None
         prev_right_x: float = 0.0
         prev_base_y: float = float(baseline_y_nom)
@@ -642,6 +669,7 @@ class HybridGlyphEngine(HandwritingEngine):
 
             span_chars = list(span.text)
             for ch in span_chars:
+                cur_char_pos = char_idx
                 plan = char_plans[char_idx]
                 char_idx += 1
 
@@ -655,6 +683,12 @@ class HybridGlyphEngine(HandwritingEngine):
                     cursor_x += word_sp_base * 2.2
                     prev_char = None
                     continue
+
+                in_tail_squeeze = has_tail_squeeze and (
+                    cur_char_pos < tail_squeeze_chars if is_rtl_line else cur_char_pos >= squeeze_start_idx
+                )
+                if in_tail_squeeze and squeeze_start_x is None:
+                    squeeze_start_x = cursor_x
 
                 thick_mult = settings.stroke_thickness * (1.26 if span.bold else 1.0)
                 fetched = self._get_base_glyph(
@@ -704,13 +738,15 @@ class HybridGlyphEngine(HandwritingEngine):
                 if span.code:
                     base_slant *= 0.25
 
+                eff_scale_x = plan.scale_x * (squeeze_scale_x if in_tail_squeeze else 1.0)
+                eff_rot_deg = plan.rotation_deg + (squeeze_slope_deg * 0.42 if in_tail_squeeze else 0.0)
                 final_slant = float(np.clip(base_slant + plan.slant_delta_deg, -26.0, 26.0))
                 h_a, _h_i, bottom_shift = humanize_glyph_with_anchor(
                     alpha=raw_a,
                     intensity=raw_i,
                     slant_deg=final_slant,
-                    rotation_deg=plan.rotation_deg,
-                    scale_x=plan.scale_x,
+                    rotation_deg=eff_rot_deg,
+                    scale_x=eff_scale_x,
                     scale_y=plan.scale_y,
                     elastic_amp=plan.elastic_amp,
                     pressure_mult=plan.pressure_mult * (1.12 if span.bold else 1.0),
@@ -726,10 +762,13 @@ class HybridGlyphEngine(HandwritingEngine):
 
                 gh, gw = h_a.shape
                 drift_y = LineDynamicsPlanner.eval_drift_y(drift_curve, cursor_x, max_line_width_px)
-                glyph_base_y = baseline_y_nom + drift_y + plan.dy_baseline_px
+                dy_squeeze = 0.0
+                if in_tail_squeeze and squeeze_start_x is not None and squeeze_slope_deg > 0.01:
+                    dy_squeeze = max(0.0, cursor_x - squeeze_start_x) * math.tan(math.radians(squeeze_slope_deg))
+                glyph_base_y = baseline_y_nom + drift_y + plan.dy_baseline_px + dy_squeeze
                 y_bottom = int(round(glyph_base_y + tmpl.baseline_offset * target_x_height_px + bottom_shift))
                 y_top = y_bottom - gh
-                x_left = int(round(cursor_x + plan.dx_kerning_px))
+                x_left = int(round(cursor_x + plan.dx_kerning_px * (0.72 if in_tail_squeeze else 1.0)))
 
                 # Cursive connector hair-stroke when enabled & applicable (Latin lowercase only)
                 connect_prob = settings.cursive_connect * (0.4 + 0.6 * prof.cursive_index)
@@ -787,6 +826,8 @@ class HybridGlyphEngine(HandwritingEngine):
                 # Hebrew square letters use comfortable breathing spacing
                 is_heb_ch = "\u0590" <= ch <= "\u05FF"
                 sp_mult = 1.12 if span.code else (1.15 if is_heb_ch else 0.78)
+                if in_tail_squeeze:
+                    sp_mult *= squeeze_char_sp_mult
                 advance = gw + char_sp_base * sp_mult - overhang_tuck
                 if settings.cursive_connect > 0.35 and not is_heb_ch and ch.islower():
                     advance -= target_x_height_px * 0.08 * settings.cursive_connect
@@ -927,10 +968,24 @@ class ExternalInferenceEngine(HybridGlyphEngine):
         target_x_height_px: float,
         max_line_width_px: float,
         line_seed: int,
+        tail_squeeze_chars: int = 0,
+        squeeze_scale_x: float = 1.0,
+        squeeze_char_sp_mult: float = 1.0,
+        squeeze_slope_deg: float = 0.0,
     ) -> RenderedLine:
         if not self.is_configured():
             return super().render_line(
-                spans, prepared, settings, planner, target_x_height_px, max_line_width_px, line_seed
+                spans,
+                prepared,
+                settings,
+                planner,
+                target_x_height_px,
+                max_line_width_px,
+                line_seed,
+                tail_squeeze_chars=tail_squeeze_chars,
+                squeeze_scale_x=squeeze_scale_x,
+                squeeze_char_sp_mult=squeeze_char_sp_mult,
+                squeeze_slope_deg=squeeze_slope_deg,
             )
 
         try:
@@ -964,7 +1019,17 @@ class ExternalInferenceEngine(HybridGlyphEngine):
             logger.warning("External synthesis API failed (%s); falling back to HybridGlyphEngine.", exc)
 
         return super().render_line(
-            spans, prepared, settings, planner, target_x_height_px, max_line_width_px, line_seed
+            spans,
+            prepared,
+            settings,
+            planner,
+            target_x_height_px,
+            max_line_width_px,
+            line_seed,
+            tail_squeeze_chars=tail_squeeze_chars,
+            squeeze_scale_x=squeeze_scale_x,
+            squeeze_char_sp_mult=squeeze_char_sp_mult,
+            squeeze_slope_deg=squeeze_slope_deg,
         )
 
 
@@ -1010,20 +1075,8 @@ def estimate_word_width(
     return total
 
 
-def wrap_spans_to_lines(
-    spans: list[InlineSpan],
-    max_width_px: float,
-    engine: HandwritingEngine,
-    prepared: PreparedStyle,
-    target_xh: float,
-    thickness_mult: float,
-    base_slant_deg: float = 0.0,
-    settings: Optional[HumanizeSettings] = None,
-) -> list[list[InlineSpan]]:
-    """Word-wrap InlineSpans accurately within max_width_px while keeping inline math atomic."""
-    if not spans:
-        return [[]]
-
+def _tokenize_inline_spans(spans: list[InlineSpan]) -> list[tuple[str, InlineSpan]]:
+    """Split InlineSpans into word and space tokens while preserving inline math atomicity."""
     tokens: list[tuple[str, InlineSpan]] = []
     for sp in spans:
         if sp.is_math:
@@ -1061,7 +1114,195 @@ def wrap_spans_to_lines(
                         ),
                     )
                 )
+    return tokens
 
+
+def wrap_spans_to_lines_with_layout(
+    spans: list[InlineSpan],
+    max_width_px: float,
+    engine: HandwritingEngine,
+    prepared: PreparedStyle,
+    target_xh: float,
+    thickness_mult: float,
+    base_slant_deg: float = 0.0,
+    settings: Optional[HumanizeSettings] = None,
+    planner: Optional[LineDynamicsPlanner] = None,
+    max_safe_right_excess_px: float = 28.0,
+    is_list_item: bool = False,
+    is_code: bool = False,
+    is_heading: bool = False,
+) -> list[WrappedLinePlan]:
+    """Word-wrap InlineSpans with organic left/right margin drift, slight excess writing, and tail word squeeze."""
+    if not spans:
+        m_plan = (
+            planner.next_line_margin_plan(is_list_item=is_list_item, is_code=is_code, is_heading=is_heading)
+            if planner is not None
+            else None
+        )
+        return [
+            WrappedLinePlan(
+                spans=[],
+                left_offset_px=m_plan.left_offset_px if m_plan else 0.0,
+                gutter_offset_px=m_plan.gutter_offset_px if m_plan else 0.0,
+                right_margin_delta_px=m_plan.right_margin_delta_px if m_plan else 0.0,
+            )
+        ]
+
+    tokens = _tokenize_inline_spans(spans)
+    word_sp = prepared.style_data.profile.word_spacing_ratio * target_xh * 1.05
+    mr = float(np.clip(getattr(settings, "margin_realism", 0.5) if settings else 0.0, 0.0, 1.0))
+
+    def _new_line_bounds() -> tuple[float, float, float, float, float]:
+        if planner is not None:
+            m = planner.next_line_margin_plan(is_list_item=is_list_item, is_code=is_code, is_heading=is_heading)
+            l_off, g_off, r_del = m.left_offset_px, m.gutter_offset_px, m.right_margin_delta_px
+        else:
+            l_off, g_off, r_del = 0.0, 0.0, 0.0
+        eff_max_w = max(180.0, max_width_px - l_off)
+        hard_max_w = eff_max_w + max(0.0, max_safe_right_excess_px)
+        if mr <= 0.001:
+            w_limit = eff_max_w * 0.94
+        else:
+            w_limit = min(hard_max_w, eff_max_w * 0.995 + r_del)
+        return l_off, g_off, r_del, w_limit, hard_max_w
+
+    lines: list[WrappedLinePlan] = []
+    cur_line: list[InlineSpan] = []
+    pending_space: Optional[InlineSpan] = None
+    cur_w = 0.0
+    left_off, gutter_off, right_delta, wrap_limit, hard_max_w = _new_line_bounds()
+
+    def _flush_line(
+        squeeze_chars: int = 0,
+        sq_scale_x: float = 1.0,
+        sq_char_sp: float = 1.0,
+        sq_slope: float = 0.0,
+    ) -> None:
+        nonlocal cur_line, pending_space, cur_w, left_off, gutter_off, right_delta, wrap_limit, hard_max_w
+        while cur_line and cur_line[-1].text == " " and not cur_line[-1].is_math:
+            cur_line.pop()
+        lines.append(
+            WrappedLinePlan(
+                spans=cur_line,
+                left_offset_px=left_off,
+                gutter_offset_px=gutter_off,
+                right_margin_delta_px=right_delta,
+                tail_squeeze_chars=squeeze_chars,
+                squeeze_scale_x=sq_scale_x,
+                squeeze_char_sp_mult=sq_char_sp,
+                squeeze_slope_deg=sq_slope,
+            )
+        )
+        cur_line = []
+        pending_space = None
+        cur_w = 0.0
+        left_off, gutter_off, right_delta, wrap_limit, hard_max_w = _new_line_bounds()
+
+    for tok_text, tok_span in tokens:
+        if tok_text == " " and not tok_span.is_math:
+            if cur_line:
+                pending_space = tok_span
+            continue
+
+        tok_slant = base_slant_deg + (7.5 if tok_span.italic else 0.0)
+        w_px = estimate_word_width(
+            tok_text,
+            engine,
+            prepared,
+            target_xh,
+            thickness_mult,
+            tok_slant,
+            is_math=tok_span.is_math,
+            settings=settings,
+        )
+        sp_w = word_sp if (cur_line and pending_space is not None) else 0.0
+        needed_w = cur_w + sp_w + w_px
+
+        if not cur_line or needed_w <= wrap_limit:
+            if pending_space is not None and cur_line:
+                cur_line.append(pending_space)
+                cur_w += sp_w
+            pending_space = None
+            cur_line.append(tok_span)
+            cur_w += w_px
+            continue
+
+        overflow = needed_w - wrap_limit
+        handled = False
+
+        if mr > 0.001 and planner is not None and not tok_span.is_math:
+            # 1. End-of-Line Word Squeeze: word almost fits (exceeds by ~4-20%)
+            max_squeeze_over = max(w_px * 0.21, target_xh * 0.65)
+            min_squeeze_over = w_px * 0.03
+            if (
+                len(tok_text) >= 3
+                and min_squeeze_over <= overflow <= max_squeeze_over
+                and (cur_w + sp_w + w_px * 0.88) <= hard_max_w
+                and planner.rng.random() < (0.42 + 0.38 * mr)
+            ):
+                req_scale = (wrap_limit - (cur_w + sp_w) + 6.0) / max(1.0, w_px)
+                sq_scale = float(np.clip(req_scale, 0.88, 0.95))
+                sq_char_sp = float(planner.rng.uniform(0.76, 0.86))
+                sq_slope = float(planner.rng.uniform(1.0, 2.0) * (0.65 + 0.35 * mr))
+                if pending_space is not None:
+                    cur_line.append(pending_space)
+                cur_line.append(tok_span)
+                _flush_line(
+                    squeeze_chars=len(tok_text),
+                    sq_scale_x=sq_scale,
+                    sq_char_sp=sq_char_sp,
+                    sq_slope=sq_slope,
+                )
+                handled = True
+
+            # 2. Slight Right-Margin Overflow ("Excess Writing") within physical safe bounds
+            elif (
+                overflow <= max(28.0 * mr, target_xh * 0.82 * mr)
+                and needed_w <= hard_max_w
+                and planner.rng.random() < (0.36 + 0.36 * mr)
+            ):
+                if pending_space is not None:
+                    cur_line.append(pending_space)
+                cur_line.append(tok_span)
+                _flush_line()
+                handled = True
+
+        if not handled:
+            _flush_line()
+            cur_line = [tok_span]
+            pending_space = None
+            cur_w = w_px
+
+    if cur_line or not lines:
+        while cur_line and cur_line[-1].text == " " and not cur_line[-1].is_math:
+            cur_line.pop()
+        lines.append(
+            WrappedLinePlan(
+                spans=cur_line,
+                left_offset_px=left_off,
+                gutter_offset_px=gutter_off,
+                right_margin_delta_px=right_delta,
+            )
+        )
+
+    return lines
+
+
+def wrap_spans_to_lines(
+    spans: list[InlineSpan],
+    max_width_px: float,
+    engine: HandwritingEngine,
+    prepared: PreparedStyle,
+    target_xh: float,
+    thickness_mult: float,
+    base_slant_deg: float = 0.0,
+    settings: Optional[HumanizeSettings] = None,
+) -> list[list[InlineSpan]]:
+    """Word-wrap InlineSpans accurately within max_width_px while keeping inline math atomic."""
+    if not spans:
+        return [[]]
+
+    tokens = _tokenize_inline_spans(spans)
     word_sp = prepared.style_data.profile.word_spacing_ratio * target_xh * 1.05
     lines: list[list[InlineSpan]] = []
     cur_line: list[InlineSpan] = []

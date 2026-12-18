@@ -160,7 +160,7 @@ def build_custom_ttf(
     upm = 1000
     x_height_units = 500.0
     safe_chars = list(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;-'\"()/+"
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789()[]{}<>=+-*/%^~!&|;:_#@$\\\"'`.,?"
     )
 
     glyph_order = [".notdef", "space"]

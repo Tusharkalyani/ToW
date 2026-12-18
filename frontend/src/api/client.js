@@ -49,12 +49,28 @@ export async function parseInputSource({ file = null, text = null, ocrProvider =
   return handleJsonResponse(res);
 }
 
-export async function analyzeStyleReference({ file, mode = 'auto', transcript = '' }) {
+export async function analyzeStyleReference({
+  file = null,
+  files = null,
+  mode = 'auto',
+  transcript = '',
+  mergeStyleId = null,
+}) {
   const form = new FormData();
-  form.append('file', file);
+  const list = Array.isArray(files) ? files.filter(Boolean) : file ? [file] : [];
+  if (list.length === 1) {
+    form.append('file', list[0]);
+  } else {
+    for (const item of list) {
+      form.append('files', item);
+    }
+  }
   form.append('mode', mode);
   if (transcript && transcript.trim()) {
     form.append('transcript', transcript.trim());
+  }
+  if (mergeStyleId) {
+    form.append('merge_style_id', mergeStyleId);
   }
 
   const res = await fetch(resolveApiUrl('/api/style/analyze'), {
@@ -125,8 +141,9 @@ export async function generateA4Notes(
   return handleJsonResponse(res);
 }
 
-export function getCalibrationTemplateUrl(format = 'pdf') {
-  return resolveApiUrl(`/api/calibration/template?format=${encodeURIComponent(format)}`);
+export function getCalibrationTemplateUrl(format = 'pdf', page = null) {
+  const pageQuery = page === 1 || page === 2 ? `&page=${page}` : '';
+  return resolveApiUrl(`/api/calibration/template?format=${encodeURIComponent(format)}${pageQuery}`);
 }
 
 export function getExportFontUrl(styleId) {

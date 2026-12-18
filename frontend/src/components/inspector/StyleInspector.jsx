@@ -214,6 +214,16 @@ export default function StyleInspector({
           onChange={(v) => update('cursive_connect', v)}
           compact
         />
+        <RangeField
+          label="Margin Naturalness"
+          value={settings.margin_realism ?? 0.5}
+          min={0}
+          max={1}
+          step={0.05}
+          formatValue={(v) => `${Math.round(v * 100)}%`}
+          onChange={(v) => update('margin_realism', v)}
+          compact
+        />
       </section>
 
       {/* Engine & Language Priors */}

@@ -126,8 +126,10 @@ class HandwritingStyleProfile(BaseModel):
 
     # Glyph inventory coverage
     extracted_glyph_count: int = 0
-    total_target_glyphs: int = 76
+    total_target_glyphs: int = 94
     extracted_chars: list[str] = Field(default_factory=list)
+    calibration_pages: list[int] = Field(default_factory=list)
+    natural_strip_measured: bool = False
     preview_strip_b64: str = ""
     warnings: list[str] = Field(default_factory=list)
 
@@ -249,6 +251,7 @@ class HumanizeSettings(BaseModel):
     kerning_jitter: float = Field(default=0.40, ge=0.0, le=1.0)
     pressure_variance: float = Field(default=0.45, ge=0.0, le=1.0)
     cursive_connect: float = Field(default=0.25, ge=0.0, le=1.0)
+    margin_realism: float = Field(default=0.50, ge=0.0, le=1.0)
 
     margin_left_mm: float = Field(default=26.0, ge=10.0, le=45.0)
     margin_right_mm: float = Field(default=16.0, ge=8.0, le=40.0)
@@ -515,6 +518,7 @@ class PageConfig(BaseModel):
     kerning_jitter: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     pressure_variance: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     cursive_connect: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    margin_realism: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     seed: Optional[int] = Field(default=None, ge=0, le=999999)
     engine: Optional[Literal["hybrid", "fewshot_torch", "external_api"]] = None
     use_dataset_variants: Optional[bool] = None

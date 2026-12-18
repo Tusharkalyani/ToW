@@ -66,10 +66,12 @@ from app.services.synthesizer import (
     InlineSpan,
     PreparedStyle,
     RenderedLine,
+    WrappedLinePlan,
     estimate_word_width,
     get_synthesis_engine,
     parse_inline_spans,
     wrap_spans_to_lines,
+    wrap_spans_to_lines_with_layout,
 )
 
 logger = logging.getLogger(__name__)
@@ -125,6 +127,7 @@ _RAW_SYNTHESIS_KEYS = {
     "kerning_jitter",
     "pressure_variance",
     "cursive_connect",
+    "margin_realism",
     "seed",
     "engine",
     "use_dataset_variants",
@@ -537,6 +540,13 @@ class PlannedVisualLine:
     add_underline: bool = False
     extra_space_before_lines: int = 0
     keep_with_next: bool = False
+    left_offset_px: float = 0.0
+    gutter_offset_px: float = 0.0
+    right_margin_delta_px: float = 0.0
+    tail_squeeze_chars: int = 0
+    squeeze_scale_x: float = 1.0
+    squeeze_char_sp_mult: float = 1.0
+    squeeze_slope_deg: float = 0.0
     eq_latex: str = ""
     eq_display: bool = False
     table_headers: list[str] = field(default_factory=list)
@@ -844,6 +854,13 @@ def _serialize_planned_entries(entries: list[tuple[PlannedVisualLine, float]]) -
             "add_underline": bool(pln.add_underline),
             "extra_space_before_lines": int(pln.extra_space_before_lines),
             "keep_with_next": bool(pln.keep_with_next),
+            "left_offset_px": float(pln.left_offset_px),
+            "gutter_offset_px": float(pln.gutter_offset_px),
+            "right_margin_delta_px": float(pln.right_margin_delta_px),
+            "tail_squeeze_chars": int(pln.tail_squeeze_chars),
+            "squeeze_scale_x": float(pln.squeeze_scale_x),
+            "squeeze_char_sp_mult": float(pln.squeeze_char_sp_mult),
+            "squeeze_slope_deg": float(pln.squeeze_slope_deg),
             "base_y": float(base_y),
         }
         if pln.eq_latex:
@@ -879,6 +896,13 @@ def _deserialize_planned_entries(raw_entries: list[dict[str, Any]]) -> list[tupl
             add_underline=bool(item.get("add_underline", False)),
             extra_space_before_lines=int(item.get("extra_space_before_lines", 0)),
             keep_with_next=bool(item.get("keep_with_next", False)),
+            left_offset_px=float(item.get("left_offset_px", 0.0)),
+            gutter_offset_px=float(item.get("gutter_offset_px", 0.0)),
+            right_margin_delta_px=float(item.get("right_margin_delta_px", 0.0)),
+            tail_squeeze_chars=int(item.get("tail_squeeze_chars", 0)),
+            squeeze_scale_x=float(item.get("squeeze_scale_x", 1.0)),
+            squeeze_char_sp_mult=float(item.get("squeeze_char_sp_mult", 1.0)),
+            squeeze_slope_deg=float(item.get("squeeze_slope_deg", 0.0)),
             eq_latex=str(item.get("eq_latex", "")),
             eq_display=bool(item.get("eq_display", False)),
             table_headers=list(item.get("table_headers", [])),
@@ -1085,6 +1109,27 @@ def _build_page_geometry(
     )
 
 
+def _compute_safe_margin_bounds(ctx: _ResolvedPageCtx) -> tuple[int, int, float]:
+    """Return (safe_left_px, hard_right_x, max_safe_right_excess_px) respecting paper borders & edges."""
+    safe_left_px = max(36, ctx.margin_l - 18)
+    phys_right_lim = A4_W - 42
+    if ctx.template.id == "assignment_bordered":
+        phys_right_lim = min(phys_right_lim, A4_W - 134)
+    elif ctx.template.id == "lab_record_grid":
+        phys_right_lim = min(phys_right_lim, 2262)
+
+    nom_right_x = A4_W - ctx.margin_r
+    mr = float(np.clip(getattr(ctx.eff_settings, "margin_realism", 0.5), 0.0, 1.0))
+    if mr <= 0.001:
+        max_excess = 0.0
+    else:
+        avail_clear = max(0.0, float(phys_right_lim - nom_right_x))
+        max_excess = min(38.0 * mr, avail_clear)
+
+    hard_right_x = min(phys_right_lim, int(round(nom_right_x + max_excess)))
+    return safe_left_px, hard_right_x, max_excess
+
+
 def _render_raw_page_composited(
     ctx: _ResolvedPageCtx,
     page_entries: list[tuple[PlannedVisualLine, float]],
@@ -1118,9 +1163,10 @@ def _render_raw_page_composited(
     quote_span_ys: list[tuple[int, int, int]] = []
     code_span_ys: list[tuple[int, int, int]] = []
 
+    safe_left_px, hard_right_x, max_excess_px = _compute_safe_margin_bounds(ctx)
+
     for l_idx, (pln, base_y) in enumerate(page_entries):
         line_seed = settings.seed * 1009 + p_idx * 131 + l_idx * 17
-        margin_wobble = page_planner.line_start_offset_x()
         line_flat_txt = "".join(s.text for s in pln.spans)
         is_rtl = settings.hebrew_rtl_auto and contains_hebrew(line_flat_txt)
 
@@ -1198,7 +1244,7 @@ def _render_raw_page_composited(
             )
             continue
 
-        avail_line_w = float(max(240, A4_W - margin_r - margin_l - pln.indent_px + 80))
+        avail_line_w = float(max(240, hard_right_x - margin_l - pln.indent_px + 80))
         rendered: RenderedLine = engine.render_line(
             pln.spans,
             prepared,
@@ -1207,9 +1253,19 @@ def _render_raw_page_composited(
             pln.x_height_px,
             avail_line_w,
             line_seed,
+            tail_squeeze_chars=pln.tail_squeeze_chars,
+            squeeze_scale_x=pln.squeeze_scale_x,
+            squeeze_char_sp_mult=pln.squeeze_char_sp_mult,
+            squeeze_slope_deg=pln.squeeze_slope_deg,
         )
 
-        max_allowed_w = max(240, A4_W - margin_r - margin_l - int(pln.indent_px))
+        if is_rtl:
+            line_x = int(round((A4_W - margin_r) - pln.indent_px - rendered.width_px - pln.left_offset_px))
+            line_x = max(safe_left_px, min(line_x, max(safe_left_px, hard_right_x - rendered.width_px)))
+        else:
+            line_x = max(safe_left_px, int(round(margin_l + pln.indent_px + pln.left_offset_px)))
+
+        max_allowed_w = max(240, hard_right_x - line_x)
         if rendered.width_px > max_allowed_w:
             scale_f = max_allowed_w / float(rendered.width_px)
             new_w = max_allowed_w
@@ -1226,12 +1282,6 @@ def _render_raw_page_composited(
                 ),
             )
 
-        if is_rtl:
-            line_x = int(round((A4_W - margin_r) - pln.indent_px - rendered.width_px + margin_wobble))
-            line_x = max(margin_l, line_x)
-        else:
-            line_x = int(round(margin_l + pln.indent_px + margin_wobble))
-
         if pln.gutter_marker:
             g_spans = [InlineSpan(text=pln.gutter_marker, bold=True)]
             g_rendered = engine.render_line(
@@ -1244,14 +1294,14 @@ def _render_raw_page_composited(
                 line_seed + 7,
             )
             if is_rtl:
-                gx_start = min(A4_W - g_rendered.width_px - 8, line_x + rendered.width_px + 12)
+                gx_start = min(hard_right_x - g_rendered.width_px, int(round(line_x + rendered.width_px + 12 - pln.gutter_offset_px)))
             else:
-                gx_start = max(0, line_x - g_rendered.width_px - 10)
+                gx_start = max(safe_left_px, int(round(line_x - g_rendered.width_px - 10 + pln.gutter_offset_px)))
             gy_start = int(round(base_y - g_rendered.baseline_y))
             _blit_layer(ink_layer, g_rendered.alpha, gx_start, gy_start)
 
         if pln.is_quote:
-            bar_x = (line_x + rendered.width_px + 20) if is_rtl else max(16, line_x - 24)
+            bar_x = (line_x + rendered.width_px + 20) if is_rtl else max(safe_left_px + 6, line_x - 24)
             quote_span_ys.append(
                 (
                     bar_x,
@@ -1263,7 +1313,7 @@ def _render_raw_page_composited(
         if pln.is_code:
             code_span_ys.append(
                 (
-                    max(16, line_x - 20),
+                    max(safe_left_px + 6, line_x - 20),
                     int(round(base_y - pln.x_height_px * 1.15)),
                     int(round(base_y + pln.x_height_px * 0.4)),
                 )
@@ -1820,7 +1870,8 @@ class A4CompositorService:
                 item["space_before"] = False
 
             avail = max(240.0, float(ctx.content_w) - float(item["indent_px"]))
-            wrapped = _wrap_spans_to_lines(
+            _s_left, _h_right, max_excess_px = _compute_safe_margin_bounds(ctx)
+            wrapped = wrap_spans_to_lines_with_layout(
                 item["spans"],
                 avail,
                 ctx.engine,
@@ -1829,10 +1880,16 @@ class A4CompositorService:
                 ctx.eff_settings.stroke_thickness * item["thickness_mult"],
                 ctx.base_slant * item["slant_mult"],
                 settings=ctx.eff_settings,
+                planner=layout_planner,
+                max_safe_right_excess_px=max_excess_px,
+                is_list_item=(item["kind"] in {"bullet_item", "numbered_item"}),
+                is_code=bool(item["is_code"]),
+                is_heading=(item["kind"] == "heading"),
             )
 
             placed_in_item = 0
-            for l_idx, w_spans in enumerate(wrapped):
+            for l_idx, w_plan in enumerate(wrapped):
+                w_spans = w_plan.spans
                 is_last_line = l_idx == len(wrapped) - 1
                 is_keep = bool(item["keep_with_next"] and is_last_line)
                 needed_extra = ctx.line_pitch if is_keep else 0.0
@@ -1872,6 +1929,13 @@ class A4CompositorService:
                     add_underline=bool(item["add_underline"] and is_last_line),
                     extra_space_before_lines=0,
                     keep_with_next=is_keep,
+                    left_offset_px=w_plan.left_offset_px,
+                    gutter_offset_px=w_plan.gutter_offset_px,
+                    right_margin_delta_px=w_plan.right_margin_delta_px,
+                    tail_squeeze_chars=w_plan.tail_squeeze_chars,
+                    squeeze_scale_x=w_plan.squeeze_scale_x,
+                    squeeze_char_sp_mult=w_plan.squeeze_char_sp_mult,
+                    squeeze_slope_deg=w_plan.squeeze_slope_deg,
                 )
                 current_page.append((pln, line_y))
                 placed_in_item += 1
@@ -1890,7 +1954,7 @@ class A4CompositorService:
                     for r_idx, r_line in enumerate(wrapped[placed_in_item:]):
                         if r_idx > 0:
                             rem_spans.append(InlineSpan(text=" "))
-                        rem_spans.extend(r_line)
+                        rem_spans.extend(r_line.spans)
                     item["spans"] = rem_spans
                     item["gutter_marker"] = ""
                     item["space_before"] = False

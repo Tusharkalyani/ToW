@@ -30,6 +30,15 @@ class CharPlacementPlan:
     variant_seed: int
 
 
+@dataclass
+class LineMarginPlan:
+    """Organic per-line horizontal start drift, list marker jitter, and dynamic soft right margin."""
+
+    left_offset_px: float = 0.0
+    gutter_offset_px: float = 0.0
+    right_margin_delta_px: float = 0.0
+
+
 class LineDynamicsPlanner:
     """Plans correlated human hand dynamics across lines, words, and characters using empirical priors."""
 
@@ -44,11 +53,70 @@ class LineDynamicsPlanner:
         self.settings = settings
         self.priors = priors
         self.rng = np.random.default_rng(seed)
+        self._left_drift_px: float = 0.0
+        self._left_drift_phase: float = float(self.rng.uniform(0.0, math.tau))
+        self._right_drift_px: float = 0.0
+        self._right_drift_phase: float = float(self.rng.uniform(0.0, math.tau))
+        self._line_counter: int = 0
+
+    def next_line_margin_plan(
+        self,
+        is_list_item: bool = False,
+        is_code: bool = False,
+        is_heading: bool = False,
+    ) -> LineMarginPlan:
+        """Compute realistic front-and-back left start drift, marker jitter, and soft right margin delta."""
+        mr = float(np.clip(getattr(self.settings, "margin_realism", 0.5), 0.0, 1.0))
+        if mr <= 0.001:
+            return LineMarginPlan(0.0, 0.0, 0.0)
+
+        self._line_counter += 1
+        left_scale = 0.78 if is_code else (0.82 if is_heading else (0.92 if is_list_item else 1.0))
+
+        # Low-frequency progressive wandering across ~4-6 consecutive lines with gentle restoring pull
+        wave = math.sin(self._left_drift_phase + self._line_counter * 0.64) * (7.5 * mr)
+        target_mean = 4.5 * mr
+        self._left_drift_px = (
+            0.70 * self._left_drift_px
+            + 0.30 * target_mean
+            + float(self.rng.normal(0.0, 6.2 * mr))
+        )
+        self._left_drift_px = float(np.clip(self._left_drift_px, -11.0 * mr, 20.0 * mr))
+
+        # Asymmetric per-line jitter (occasionally crosses slightly left of margin, more often slightly indented)
+        per_line = float(np.clip(self.rng.normal(3.0 * mr, 7.2 * mr), -10.0 * mr, 16.0 * mr))
+        left_off = (0.62 * self._left_drift_px + 0.38 * wave + per_line) * left_scale
+        left_off = float(np.clip(left_off, -16.0 * mr * left_scale, 30.0 * mr * left_scale))
+
+        # Independent subtle horizontal jitter for bullet points and numbered list markers
+        gutter_off = 0.0
+        if is_list_item:
+            gutter_off = float(
+                np.clip(self.rng.normal(2.0 * mr, 6.2 * mr) + 0.35 * self._left_drift_px, -10.0 * mr, 16.0 * mr)
+            )
+
+        # Dynamic soft right margin boundary (low-frequency drift + per-line variance)
+        r_wave = math.sin(self._right_drift_phase + self._line_counter * 0.54) * (9.0 * mr)
+        self._right_drift_px = (
+            0.60 * self._right_drift_px
+            + 0.40 * (7.0 * mr)
+            + float(self.rng.normal(0.0, 10.5 * mr))
+        )
+        self._right_drift_px = float(np.clip(self._right_drift_px, -16.0 * mr, 28.0 * mr))
+        right_jit = float(self.rng.normal(6.0 * mr, 12.5 * mr))
+        right_delta = float(
+            np.clip(0.55 * self._right_drift_px + 0.25 * r_wave + right_jit, -18.0 * (0.4 + 0.6 * mr), 36.0 * mr)
+        )
+
+        return LineMarginPlan(
+            left_offset_px=left_off,
+            gutter_offset_px=gutter_off,
+            right_margin_delta_px=right_delta,
+        )
 
     def line_start_offset_x(self) -> float:
-        """Subtle left-margin wobble across consecutive lines."""
-        jitter = self.settings.baseline_jitter
-        return float(self.rng.normal(0.0, 4.5 * (0.35 + jitter)))
+        """Subtle left-margin wobble across consecutive lines (backwards-compatible wrapper)."""
+        return self.next_line_margin_plan().left_offset_px
 
     def line_spacing_multiplier(self) -> float:
         """Organic vertical breathing between lines."""

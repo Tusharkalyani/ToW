@@ -199,13 +199,15 @@ def get_paper_templates() -> dict[str, object]:
 @app.get("/api/calibration/template")
 def download_calibration_template(
     format: Literal["pdf", "png"] = Query(default="pdf"),
+    page: Optional[int] = Query(default=None, ge=1, le=2),
 ) -> FileResponse:
-    png_path, pdf_path, _spec_path = build_calibration_assets()
+    png_path, pdf_path, _spec_path = build_calibration_assets(page=page)
     if format == "png":
+        suffix = f"_p{page}" if page in (1, 2) else ""
         return FileResponse(
             path=str(png_path),
             media_type="image/png",
-            filename="handwrite_a4_calibration_sheet.png",
+            filename=f"handwrite_a4_calibration_sheet{suffix}.png",
         )
     return FileResponse(
         path=str(pdf_path),
@@ -226,17 +228,40 @@ def select_preset_style(
 
 @app.post("/api/style/analyze", response_model=HandwritingStyleProfile)
 async def analyze_style_reference(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(default=None),
+    files: Optional[list[UploadFile]] = File(default=None),
     mode: Literal["auto", "calibration", "freeform"] = Form(default="auto"),
     transcript: Optional[str] = Form(default=None),
+    merge_style_id: Optional[str] = Form(default=None),
 ) -> HandwritingStyleProfile:
-    data = await _read_upload_bounded(file)
+    upload_list = ([file] if file is not None else []) + (files or [])
+    if not upload_list:
+        raise HTTPException(status_code=400, detail="Provide at least one calibration image or PDF file.")
+
+    decoded_pages: list[np.ndarray] = []
+    names: list[str] = []
+    for up in upload_list:
+        data = await _read_upload_bounded(up)
+        fname = up.filename or "Uploaded Handwriting Sample"
+        names.append(fname)
+        try:
+            decoded_pages.extend(_style_service.decode_reference_bytes(data, filename=fname))
+        except Exception as exc:
+            logger.exception("Failed to decode uploaded style reference '%s'", fname)
+            raise HTTPException(status_code=422, detail=f"Could not read handwriting file '{fname}': {exc}") from exc
+
+    if not decoded_pages:
+        raise HTTPException(status_code=422, detail="Uploaded file(s) contained no readable pages.")
+
+    base_style = get_style_store().get(merge_style_id) if merge_style_id else None
+    sample_label = names[0] if len(names) == 1 else f"{names[0]} (+{len(names) - 1} more)"
     try:
-        style_data = _style_service.analyze_reference_image(
-            image_bytes=data,
+        style_data = _style_service.analyze_reference_pages(
+            pages_rgb=decoded_pages,
             mode=mode,
             transcript=transcript,
-            sample_name=file.filename or "Uploaded Handwriting Sample",
+            sample_name=sample_label,
+            base_style=base_style,
         )
     except Exception as exc:
         logger.exception("Style extraction failed")
