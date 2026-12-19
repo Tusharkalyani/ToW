@@ -352,7 +352,7 @@ export default function LightTableStage({
           </div>
         ) : (
           <div
-            className={`mx-auto flex h-full items-start ${
+            className={`mx-auto flex min-h-full items-start ${
               compareMode
                 ? 'max-w-[1260px] flex-col gap-5 xl:flex-row xl:items-stretch'
                 : 'justify-center'
@@ -372,10 +372,10 @@ export default function LightTableStage({
               </div>
             )}
 
-            <div className="flex flex-1 min-w-0 flex-col items-center justify-center overflow-x-auto pb-2">
+            <div className="flex-1 min-w-0 overflow-x-auto pb-2">
               <div
                 style={fitSheetStyle}
-                className={`a4-sheet-frame relative ${zoomWidthClass} aspect-[210/297] overflow-hidden rounded-[3px] bg-white shadow-[0_22px_60px_rgba(0,0,0,0.65),0_2px_10px_rgba(0,0,0,0.4)] transition-[width,opacity,box-shadow] duration-200 ease-out motion-reduce:transition-none ${
+                className={`a4-sheet-frame relative mx-auto ${zoomWidthClass} aspect-[210/297] overflow-hidden rounded-[3px] bg-white shadow-[0_22px_60px_rgba(0,0,0,0.65),0_2px_10px_rgba(0,0,0,0.4)] transition-[width,opacity,box-shadow] duration-200 ease-out motion-reduce:transition-none ${
                   editScope === 'page'
                     ? 'ring-2 ring-amber-400/80'
                     : 'ring-1 ring-white/15'

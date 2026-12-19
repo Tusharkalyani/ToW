@@ -276,15 +276,18 @@ export default function WorkbenchPanel({
           </div>
         )}
 
-        {/* Active Step Scrollable Content */}
+        {/* Active Step Scrollable Content (all 4 steps stay mounted to preserve local state) */}
         <div
           className={
             activeStep === 'compose'
-              ? 'flex flex-1 min-h-0 flex-col overflow-hidden'
+              ? 'scroll-pane flex flex-1 min-h-0 flex-col lg:overflow-hidden'
               : 'scroll-pane flex-1 min-h-0'
           }
         >
-          {activeStep === 'compose' && (
+          <div
+            hidden={activeStep !== 'compose'}
+            className={activeStep === 'compose' ? 'studio-tabpanel flex flex-1 min-h-0 flex-col' : 'hidden'}
+          >
             <ComposeStep
               markdown={markdown}
               onMarkdownChange={onMarkdownChange}
@@ -303,9 +306,9 @@ export default function WorkbenchPanel({
               styleProfile={styleProfile}
               presetStyle={presetStyle}
             />
-          )}
+          </div>
 
-          {activeStep === 'hand_ink' && (
+          <div hidden={activeStep !== 'hand_ink'} className="studio-tabpanel">
             <HandInkStep
               styleProfile={styleProfile}
               presetStyle={presetStyle}
@@ -321,9 +324,9 @@ export default function WorkbenchPanel({
               sampledInkHex={sampledInkHex}
               sampledSlantDeg={sampledSlantDeg}
             />
-          )}
+          </div>
 
-          {activeStep === 'paper_header' && (
+          <div hidden={activeStep !== 'paper_header'} className="studio-tabpanel">
             <PaperHeaderStep
               paperSettings={settings?.paper || settings}
               onPaperChange={(nextPaper, opts) => onSettingsChange?.(nextPaper, opts, 'paper')}
@@ -340,9 +343,9 @@ export default function WorkbenchPanel({
               isPerPageMode={editScope === 'page'}
               activePage={activePage}
             />
-          )}
+          </div>
 
-          {activeStep === 'finish_optics' && (
+          <div hidden={activeStep !== 'finish_optics'} className="studio-tabpanel">
             <FinishOpticsStep
               realismMode={settings?.paper?.realism_mode ?? settings?.realism_mode ?? 'scanned'}
               onRealismModeSelect={onRealismModeSelect}
@@ -368,7 +371,7 @@ export default function WorkbenchPanel({
               activeSubTab={finishSubTab}
               onSubTabChange={onFinishSubTabChange}
             />
-          )}
+          </div>
         </div>
       </div>
     </aside>

@@ -351,7 +351,7 @@ export default function ComposeStep({
   const totalEqCount = analysis.blockEquations.length + analysis.inlineEquations.length;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-4">
+    <div className="flex flex-1 min-h-0 flex-col gap-3 p-4">
       {/* Input Mode Selector + Live Counts */}
       <div className="shrink-0 space-y-2.5">
         <div className="flex items-center justify-between gap-2">

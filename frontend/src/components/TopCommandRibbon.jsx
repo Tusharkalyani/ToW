@@ -151,7 +151,7 @@ export default function TopCommandRibbon({
                   className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-cobalt-400' : 'text-darkroom-400'}`}
                   aria-hidden="true"
                 />
-                <span className="font-mono text-[10.5px] opacity-65">{step.num}.</span>
+                <span className="hidden xl:inline font-mono text-[10.5px] opacity-65">{step.num}.</span>
                 <span>{step.label}</span>
                 {hasDot && (
                   <span
@@ -175,7 +175,7 @@ export default function TopCommandRibbon({
           className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-darkroom-700 bg-darkroom-800 px-2.5 py-1 text-xs font-medium text-darkroom-200 transition-colors hover:border-darkroom-600 hover:bg-darkroom-700 hover:text-white active:scale-[0.98]"
         >
           <Printer className="h-3.5 w-3.5 text-cobalt-400" aria-hidden="true" />
-          <span className="hidden sm:inline">Calibrate</span>
+          <span className="hidden xl:inline">Calibrate</span>
         </button>
 
         <button
