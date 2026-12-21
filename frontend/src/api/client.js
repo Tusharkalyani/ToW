@@ -1,9 +1,9 @@
-const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
+import { API_BASE_URL } from './config.js';
 
 export function resolveApiUrl(path) {
   if (!path) return '';
   if (path.startsWith('http://') || path.startsWith('https://')) return path;
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
+  return `${API_BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`;
 }
 
 async function handleJsonResponse(res) {

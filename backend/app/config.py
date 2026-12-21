@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -19,9 +20,9 @@ PAPERS_DIR = ASSETS_DIR / "papers"
 FONTS_DIR = ASSETS_DIR / "fonts"
 CALIBRATION_DIR = ASSETS_DIR / "calibration"
 SAMPLES_DIR = ASSETS_DIR / "samples"
-DATASETS_CACHE_DIR = BACKEND_DIR / ".dataset_cache"
-STYLES_DIR = BACKEND_DIR / ".runtime_styles"
-JOBS_DIR = BACKEND_DIR / ".runtime_jobs"
+DATASETS_CACHE_DIR = Path(os.getenv("DATASETS_CACHE_DIR") or (BACKEND_DIR / ".dataset_cache"))
+STYLES_DIR = Path(os.getenv("STYLES_DIR") or (BACKEND_DIR / ".runtime_styles"))
+JOBS_DIR = Path(os.getenv("JOBS_DIR") or (BACKEND_DIR / ".runtime_jobs"))
 
 
 def detect_compute_device(preferred: str = "auto") -> dict[str, object]:
@@ -88,8 +89,13 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
 
-    # CORS origins (comma-separated string or JSON list)
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
+    # Allowed browser origins (comma-separated).
+    # Primary env var is ALLOWED_ORIGINS; CORS_ORIGINS is also accepted for backwards compatibility.
+    # Add your live Vercel frontend URL (e.g. https://your-app.vercel.app) here in production.
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173",
+        validation_alias=AliasChoices("ALLOWED_ORIGINS", "CORS_ORIGINS"),
+    )
 
     # Compute device ("auto", "mps", "cuda", "cpu")
     compute_device: str = "auto"
@@ -118,10 +124,13 @@ class Settings(BaseSettings):
     def get_cors_origins_list(self) -> list[str]:
         raw = self.cors_origins.strip()
         if not raw:
-            return ["*"]
-        if raw == "*":
-            return ["*"]
-        return [item.strip() for item in raw.split(",") if item.strip()]
+            return ["http://localhost:5173", "http://127.0.0.1:5173"]
+        origins = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+        # Never combine wildcard '*' with allow_credentials=True; prefer explicit origins.
+        explicit = [origin for origin in origins if origin != "*"]
+        if explicit:
+            return explicit
+        return ["*"]
 
 
 @lru_cache(maxsize=1)

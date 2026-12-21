@@ -193,7 +193,7 @@ export default function WorkbenchPanel({
                 onClick={() => onEditScopeChange?.('page')}
                 className={`min-h-[28px] truncate rounded-lg px-2 py-1 text-[11px] transition-all duration-150 ${
                   editScope === 'page'
-                    ? 'bg-white font-semibold text-vermilion-700 shadow-sm ring-1 ring-vermilion-200'
+                    ? 'bg-white font-semibold text-amber-800 shadow-sm ring-1 ring-amber-300'
                     : 'font-medium text-zinc-600 hover:text-zinc-900'
                 }`}
               >
@@ -202,12 +202,12 @@ export default function WorkbenchPanel({
             </div>
 
             {editScope === 'page' && (
-              <div className="space-y-1.5 rounded-xl border border-vermilion-200 bg-vermilion-50 px-3 py-2 text-[11px]">
+              <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-vermilion-700">
+                  <span className="font-semibold text-amber-900">
                     Editing Page {activePage} only
                     {activePageTags.length > 0 && (
-                      <span className="ml-1 font-normal text-vermilion-600">
+                      <span className="ml-1 font-normal text-amber-800">
                         ({activePageTags.join(', ')})
                       </span>
                     )}
@@ -222,7 +222,7 @@ export default function WorkbenchPanel({
                       Reset to Global
                     </button>
                   ) : (
-                    <span className="shrink-0 text-[10px] text-vermilion-600/90">
+                    <span className="shrink-0 text-[10px] text-amber-700">
                       Global defaults
                     </span>
                   )}
@@ -232,7 +232,7 @@ export default function WorkbenchPanel({
                   <button
                     type="button"
                     onClick={() => onApplyActivePageToAll?.()}
-                    className="inline-flex min-h-[28px] w-full items-center justify-center gap-1.5 rounded-lg border border-vermilion-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:bg-vermilion-50 active:scale-[0.99]"
+                    className="inline-flex min-h-[28px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 shadow-2xs transition-colors hover:bg-amber-50 active:scale-[0.99]"
                   >
                     <CheckCheck className="h-3.5 w-3.5 text-ink-600" aria-hidden="true" />
                     Apply Page {activePage} settings to all pages

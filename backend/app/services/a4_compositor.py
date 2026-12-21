@@ -517,6 +517,28 @@ class JobStore:
             return loaded
         return None
 
+    def prune_disk_cache(self, max_jobs: Optional[int] = None) -> int:
+        """Delete oldest on-disk job directories beyond max_jobs so storage stays bounded across restarts."""
+        limit = self.max_jobs if max_jobs is None else max(1, int(max_jobs))
+        if not JOBS_DIR.exists():
+            return 0
+        try:
+            job_dirs = [d for d in JOBS_DIR.iterdir() if d.is_dir() and d.name.startswith("job_")]
+            job_dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+        except Exception as exc:
+            logger.warning("Could not scan JOBS_DIR for pruning: %s", exc)
+            return 0
+
+        removed = 0
+        for stale_dir in job_dirs[limit:]:
+            try:
+                shutil.rmtree(stale_dir, ignore_errors=True)
+                self._jobs.pop(stale_dir.name, None)
+                removed += 1
+            except Exception as exc:
+                logger.warning("Could not prune old job dir %s: %s", stale_dir.name, exc)
+        return removed
+
 
 _JOB_STORE = JobStore(max_jobs=get_settings().max_cached_jobs)
 

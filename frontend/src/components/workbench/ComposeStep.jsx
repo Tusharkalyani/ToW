@@ -724,7 +724,7 @@ export default function ComposeStep({
                 onClick={handleUndoClean}
                 aria-label="Undo clean formatting"
                 title="Undo clean formatting"
-                className="editor-toolbar-btn inline-flex items-center gap-1 rounded-md border border-vermilion-200 bg-vermilion-50 px-2 text-[11px] font-medium text-vermilion-700 hover:bg-vermilion-100"
+                className="editor-toolbar-btn inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 <span>Undo</span>

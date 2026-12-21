@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import platform
 import time
 from contextlib import asynccontextmanager
 from typing import Literal, Optional
@@ -81,6 +82,11 @@ logger = logging.getLogger(__name__)
 async def lifespan(_app: FastAPI):
     settings = get_settings()
     ensure_all_assets()
+    # Prune stale on-disk caches left over from previous server runs so disk usage stays bounded.
+    pruned_jobs = get_job_store().prune_disk_cache(settings.max_cached_jobs)
+    pruned_styles = get_style_store().prune_disk_cache(settings.max_cached_styles)
+    if pruned_jobs or pruned_styles:
+        logger.info("Startup cache cleanup removed %d old job(s) and %d old style(s).", pruned_jobs, pruned_styles)
     # Warm default preset style
     build_preset_style("natural_cursive")
     logger.info(
@@ -99,10 +105,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Configure CORS from ALLOWED_ORIGINS (or legacy CORS_ORIGINS) as a comma-separated list.
+# On Hugging Face Spaces, set ALLOWED_ORIGINS to include your live https://<app>.vercel.app URL.
+_cors_origins = settings.get_cors_origins_list()
+_allow_credentials = _cors_origins != ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.get_cors_origins_list(),
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -123,6 +133,18 @@ async def _read_upload_bounded(upload: UploadFile) -> bytes:
             detail=f"File exceeds maximum allowed size of {settings.max_upload_mb} MB.",
         )
     return data
+
+
+@app.get("/health")
+def health_lightweight() -> dict[str, object]:
+    """Lightweight liveness/readiness check (avoids triggering dataset downloads)."""
+    dev = detect_compute_device(settings.compute_device)
+    return {
+        "status": "ok",
+        "python_version": platform.python_version(),
+        "device": dev["device"],
+        "compute": dev,
+    }
 
 
 @app.get("/api/health")

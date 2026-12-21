@@ -1,0 +1,14 @@
+.venv/
+venv/
+.runtime_jobs/
+.runtime_styles/
+.dataset_cache/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.env
+*.env
+*.env.local
+.DS_Store
+tests/
+HF_SPACE_README.md

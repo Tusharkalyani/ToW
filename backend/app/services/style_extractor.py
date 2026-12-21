@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import math
+import shutil
 import statistics
 import uuid
 from collections import OrderedDict
@@ -197,6 +198,30 @@ class StyleStore:
             self._items[style_id] = loaded
             return loaded
         return None
+
+    def prune_disk_cache(self, max_styles: Optional[int] = None) -> int:
+        """Delete oldest on-disk style directories beyond max_styles across restarts."""
+        limit = self.max_items if max_styles is None else max(1, int(max_styles))
+        if not STYLES_DIR.exists():
+            return 0
+        try:
+            style_dirs = [
+                d for d in STYLES_DIR.iterdir() if d.is_dir() and not d.name.startswith("preset_")
+            ]
+            style_dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+        except Exception as exc:
+            logger.warning("Could not scan STYLES_DIR for pruning: %s", exc)
+            return 0
+
+        removed = 0
+        for stale_dir in style_dirs[limit:]:
+            try:
+                shutil.rmtree(stale_dir, ignore_errors=True)
+                self._items.pop(stale_dir.name, None)
+                removed += 1
+            except Exception as exc:
+                logger.warning("Could not prune old style dir %s: %s", stale_dir.name, exc)
+        return removed
 
 
 _STYLE_STORE = StyleStore(max_items=get_settings().max_cached_styles)
